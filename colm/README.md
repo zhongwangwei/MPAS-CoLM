@@ -1,94 +1,22 @@
-# The Common Land Model Version 202X (CoLM202X)
+# CoLM 陆面组件
 
-[![Build_CoLM202X_gnu](https://github.com/CoLM-SYSU/CoLM202X/actions/workflows/build_CoLM_gnu.yml/badge.svg)](https://github.com/CoLM-SYSU/CoLM202X/actions/workflows/build_CoLM_gnu.yml)
+安装、数据准备、算例配置、运行和续跑请见[中文用户手册](../docs/user-guide.zh-CN.md)。本目录包含非结构网格版 CoLM Fortran 源码、陆面预处理程序和 MPAS 耦合适配层。
 
-The Fortran sources here come from `vendor/CoLM202X` in CoLM-Desktop commit
-`4713abfc04cc17691e3a6777baf33d0fba85f97e`. Its `vendor/PROVENANCE.md` records
-the upstream revisions and CoLM-Desktop changes. This copy uses the
-unstructured mesh, grouped MPI, and column hydrology without river routing.
+## 源码来源
 
-From the MPAS root, build `make gfortran CORE=atmosphere COLM=1` with the
-standard MPAS MPI, NetCDF and PnetCDF settings. This build also needs LAPACK and
-BLAS (Accelerate is used by default on macOS). The CoLM archive and Fortran
-modules are built with the same MPI compiler as MPAS. To clean this build, run
-`make clean CORE=atmosphere COLM=1`.
+这里的 CoLM Fortran 源码来自 CoLM-Desktop 提交 `4713abfc04cc17691e3a6777baf33d0fba85f97e` 的 `vendor/CoLM202X`。该项目的 `vendor/PROVENANCE.md` 记录上游版本及修改来源。本构建使用非结构网格、分组 MPI 和柱水文，关闭河道路由。[CoLM 上游项目](https://github.com/CoLM-SYSU/CoLM)
 
-Build the matching CoLM surface and initial-condition preprocessors with
-`make -C colm mksrfdata.x mkinidata.x` using the same MPI and NetCDF
-installation. The programs are written under `colm/run/`.
+- [`mpas_colm_land.F90`](mpas_colm_land.F90)读取陆面斑块、CoLM namelist 与初始或重启状态。
+- [`mpas_colm_exchange.F90`](mpas_colm_exchange.F90)按 MPAS 格点 ID 下发大气强迫，调用 `CoLMDRIVER`，再按斑块面积回传通量。
+- [`mpas_to_colm_mesh.py`](mpas_to_colm_mesh.py)生成全球球面 MPAS 网格与 CoLM 像元之间的映射。区域映射方法见[用户手册](../docs/user-guide.zh-CN.md#生成-colm-网格和陆面初值)。
 
+## 验证范围
 
-## Select the land surface model
+| 算例 | 已验证结果 |
+|---|---|
+| 全球 x1.2562，3 个测试陆地格点 | 4 个 MPI 进程。固定湿地径流修复后的 24 小时积分和第 12 小时续跑通过，12 项地表诊断和 4 项大气变量在第 24 小时逐值一致。最初的 30 分钟验收位于 `/tera11/zhwei/mpas-colm-work/run/acceptance`。 |
+| 台湾及邻近区域，480 公里 | 222 个大气格点、76 个陆地格点，保留原始陆海掩膜。两种方案均完成 6 小时积分，起报来自 CFSR，侧边界来自同次全球 MPAS 预报。 |
+| 中国区域，120 公里 | 3,397 个大气格点。16 个 MPI 进程下，ERA5 驱动的 Noah-MP 和 CoLM 均通过 12 小时试跑。 |
+| 全球 x1.2562，完整陆海掩膜 | Noah-MP 完成 24 小时对照。660 个陆地格点已匹配 CoLM 斑块，完整掩膜的 CoLM 长时积分和高分辨率扩展性另行验证。 |
 
-In `namelist.atmosphere`, set the options in the `&physics` group.
-
-```fortran
-&physics
-    config_lsm_scheme = 'sf_colm'
-    config_colm_namelist = 'colm.nml'
-    config_colm_co2 = 420.e-6
-/
-```
-
-Use `config_lsm_scheme = 'sf_noahmp'` to select MPAS Noah-MP in the same
-executable. The CoLM options apply only to `sf_colm`. Set the CO2 value as a
-mole fraction (mol/mol) appropriate to the experiment.
-
-## Prepare CoLM inputs
-
-1. Run `python3 colm/mpas_to_colm_mesh.py MPAS_STATIC.nc colm_mesh.nc` with
-   NumPy, SciPy, and netCDF4 installed. Use the MPAS static or initial file
-   for the run, with its `indexToCellID` and `landmask`. The converter supports
-   global spherical MPAS meshes. It assigns
-   raster pixels to the closest MPAS cell center. Set `--resolution` fine
-   enough to capture the cells and coastline of the experiment.
-2. Set `DEF_file_mesh` in the CoLM namelist to the generated mesh and use
-   the corresponding `DEF_domain`, raw-data paths, land-cover year and
-   runtime parameters. Run `mksrfdata.x colm.nml` and then
-   `mkinidata.x colm.nml`. Use the MPAS start time in UTC for initial soil,
-   vegetation and snow state. The coupled executable reads the generated
-   CoLM land surface, time-invariant and time-variable files.
-3. Run MPAS with one block per MPI rank and at least three ranks for CoLM's
-   grouped I/O. Use the MPAS surface-layer scheme and equal PBL and dynamics
-   time steps. This build uses Gregorian whole-second timestamps. The
-   CoLM precipitation, wind, humidity, temperature, radiation and pressure
-   inputs come from MPAS at each step. CoLM returns area-weighted heat and
-   moisture fluxes, snow, surface temperature, albedo, roughness and runoff.
-   MPAS supplies its surface-layer 10 m wind and surface humidity diagnostics.
-
-Keep routing, irrigation, BGC, land-use change, material transport, forcing
-downscaling, external ozone/aerosol/satellite emissivity inputs and the
-virtual WMO patch disabled in coupled mode. In particular, set
-`DEF_USE_GridRiverLakeFlow = .false.` and `DEF_Aerosol_Readin = .false.`.
-MPAS still runs its own ocean and sea-ice schemes.
-
-When the MPAS restart stream writes, CoLM writes its state for the same
-timestamp to its configured restart directory. Keep both files and the
-original CoLM surface data together for a resumed run.
-
-## Validation
-
-The tms17l acceptance case used the MPAS x1.2562 mesh, CFSR atmospheric
-initial conditions and CoLM raw surface data for three retained land cells.
-Four MPI ranks ran 30 minutes with both schemes. With CoLM, four ranks also
-resumed from the 10-minute atmosphere and land checkpoints. The six checked
-surface flux and near-surface fields matched the continuous run at 30 minutes.
-The case is under `/tera11/zhwei/mpas-colm-work/run/acceptance`.
-
-CoLM soil columns are stored in the CoLM restart. MPAS's generic four-layer
-soil diagnostics are not mapped to the CoLM vertical grid. The exchange
-replicates global cell buffers on each rank and was tested on the coarse
-mesh above.
-
-The three-land-cell case also passed a 24-hour run and a restart at hour 12
-after correcting the fixed-wetland subsurface runoff output. The hourly
-land runoff fields were finite and nonnegative. Twelve surface diagnostics
-and four atmospheric fields matched exactly at hour 24. Logs and the
-comparison script are under
-`/tera11/zhwei/mpas-colm-work/run/smoke-day-runoff-fix`.
-
-The unmodified x1.2562 land mask has 660 land cells. The global test's
-CoLM preprocessing mapped 7,012 active patches to those 660 IDs. The
-24-hour Noah-MP control passed. The full CoLM run and its restart comparison
-depend on the global raw-data preprocessing in
-`/tera11/zhwei/mpas-colm-work/run/full-land-v1`.
+在线 CoLM 的真实土壤剖面保存在 CoLM 的状态文件中。MPAS 通用四层土壤输出尚未映射到 CoLM 土层。当前 MPI 交换在各进程上使用全域格点缓冲区，扩大网格或增加进程前，应在目标网格测量内存和步速。
