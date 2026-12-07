@@ -14,7 +14,6 @@ export MPAS_SRC="$MPAS_WORK/source"
 export COLM_RAW=/shr03/CoLMrawdata COLM_RUNTIME=/shr03/CoLMruntime
 export COLM_CATALOG=/tera11/zhwei/mpas-colm-work/data
 export BIN="$MPAS_WORK/bin"
-export MPAS_DATA="$MPAS_WORK/data/examples"
 export MPAS_CASES="$MPAS_WORK/cases"
 export MPAS_RANKS=16 COLM_RANKS=33 OMP_NUM_THREADS=1
 mkdir -p "$MPAS_WORK/tools"
@@ -72,11 +71,9 @@ ls -lh "$MPAS_MET"/{ERA5:,ERA5_SST:}*
 
 ```bash
 cd "$MPAS_SRC"
-export MPAS_DATA="$MPAS_WORK/data/examples"
-unset MPAS_MET MPAS_SST
-git clone https://github.com/NCAR/era5_to_int.git "$MPAS_WORK/tools/era5_to_int"
-python3 examples/fetch_inputs.py regional-era5
-ls -lh "$MPAS_DATA/era5-pilot/wps"
+unset MPAS_DATA MPAS_MET MPAS_SST
+bash examples/cases/china120/download.sh
+ls -lh "$MPAS_CASES/china120/data/era5-pilot/wps"
 ```
 
 这条命令下载 120 公里父网格、3 个大气时次所需的 ERA5 气压层和地面文件，以及两天的海表输入。转换时单独写海温、海冰和陆海掩膜，避免地表肤温覆盖海温。 [下载脚本及文件清单](../../examples/fetch_inputs.py) · [NCAR 变量与转换说明](https://github.com/NCAR/era5_to_int#overview)
@@ -85,8 +82,8 @@ ls -lh "$MPAS_DATA/era5-pilot/wps"
 
 ```bash
 cd "$MPAS_SRC"
-python3 examples/run_case.py china120 mesh
-python3 examples/run_case.py china120 atmos-input
+bash examples/cases/china120/run.sh mesh
+bash examples/cases/china120/run.sh atmos-input
 case_dir="$MPAS_CASES/china120"
 ls -lh "$case_dir/mesh" "$case_dir/case7/mpas.init.nc"
 ls -lh "$case_dir/case9"/lbc.*.nc
@@ -122,9 +119,9 @@ cat "$case_dir/case9/namelist.init_atmosphere" "$case_dir/case9/streams.init_atm
 
 ```bash
 cd "$MPAS_SRC"
-python3 examples/run_case.py china120 land-surface
+bash examples/cases/china120/run.sh land-surface
 cat "$case_dir/land/colm.nml"
-python3 examples/run_case.py china120 land-init
+bash examples/cases/china120/run.sh land-init
 ls -ld "$case_dir/land/china120"/{landdata,restart/const,restart/2001-001-00000}
 tail -10 "$case_dir/land/mksrfdata.log"
 tail -10 "$case_dir/land/mkinidata.log"
@@ -136,13 +133,13 @@ tail -10 "$case_dir/land/mkinidata.log"
 
 ```bash
 cd "$MPAS_SRC"
-python3 examples/run_case.py china120 run
+bash examples/cases/china120/run.sh run
 ncdump -v xtime "$case_dir/run/colm/diag.2001-01-01_12.00.00.nc" | tail -6
 ls -lh "$case_dir/run"/{noah,colm}/restart.2001-01-01_06.00.00.nc
 ls -ld "$case_dir/land/china120/restart/2001-001-21600"
 
-python3 examples/run_case.py china120 resume
-python3 examples/run_case.py china120 compare
+bash examples/cases/china120/run.sh resume
+bash examples/cases/china120/run.sh compare
 cat "$case_dir/comparison.csv"
 ```
 
@@ -158,7 +155,7 @@ for n in 7 8 9; do
         mv "$case_dir/case$n" "$case_dir/case$n.failed.$(date +%s)"
     fi
 done
-python3 examples/run_case.py china120 atmos-input
+bash examples/cases/china120/run.sh atmos-input
 ```
 
 ## 6. 在 tms17l 扩展到 2001–2010 年
@@ -174,7 +171,7 @@ for p in data/era5-china/decade-download.pid run/china10y/decade/{input,noah,col
 done
 ```
 
-已有的大气长期配置位于 `run/china10y/decade/{noah,colm}/namelist.atmosphere`，输入从 `run/china10y/full-input/` 链接。终点为 2011-01-01 00 UTC，六小时边界和每日海表文件都应覆盖终点。旧 `decade/colm` 配置引用的是 12 小时试跑的 `land/colm.nml`。重新开始十年试验时，先生成独立的长期 CoLM 配置，避免复用短跑结束时间及短跑输出目录。
+已有的大气长期配置位于 `run/china10y/decade/{noah,colm}/namelist.atmosphere`，输入从 `run/china10y/full-input/` 链接。终点为 2011-01-01 00 UTC，六小时边界和每日海表文件都应覆盖终点。排队的 CoLM 作业使用 `run/china10y/decade/colm/land-decade/colm.nml`，其中固定使用 2001 年月 LAI，并将十年陆面检查点写入独立的 `land-decade` 目录。下面的命令用于复现和建立另一个试验副本。
 
 如需恢复已停止的原批处理，先检查各脚本的输入依赖和上一条完成标记。已有同阶段进程时让它继续。下载和逐月制备可分别在前台运行以下命令，后者会等待各月下载标记。需要断开 SSH 时，从新的日志文件用 `nohup bash 脚本 > 日志 2>&1 &` 或集群调度器启动。
 

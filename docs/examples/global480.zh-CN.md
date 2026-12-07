@@ -9,14 +9,14 @@
 ```bash
 export MPAS_WORK=/tera11/zhwei/mpas-colm-work/china-tutorial
 export MPAS_SRC="$MPAS_WORK/source" BIN="$MPAS_WORK/bin"
-export MPAS_CASES="$MPAS_WORK/cases" MPAS_DATA="$MPAS_WORK/data/examples"
+export MPAS_CASES="$MPAS_WORK/cases"
 export COLM_RAW=/shr03/CoLMrawdata COLM_RUNTIME=/shr03/CoLMruntime
 export COLM_CATALOG=/tera11/zhwei/mpas-colm-work/data
 export MPAS_RANKS=4 COLM_RANKS=9 OMP_NUM_THREADS=1
-unset MPAS_MET MPAS_SST COLM_CASE_NAME
+unset MPAS_DATA MPAS_MET MPAS_SST COLM_CASE_NAME
 cd "$MPAS_SRC"
-python3 examples/fetch_inputs.py global-cfsr
-ls -lh "$MPAS_DATA"/{x1.2562.static.nc,x1.2562.graph.info,CFSR:2010-10-23_00}
+bash examples/cases/global480/download.sh
+ls -lh "$MPAS_CASES/global480/data"/{x1.2562.static.nc,x1.2562.graph.info,CFSR:2010-10-23_00}
 ```
 
 UCAR 的 CFSR 示例已经是 WPS 中间格式，可直接读入。这个步骤下载用于起报的单时次资料。 [UCAR 样例文件](https://www2.mmm.ucar.edu/projects/mpas/site/downloads/real_data.html)
@@ -26,8 +26,8 @@ UCAR 的 CFSR 示例已经是 WPS 中间格式，可直接读入。这个步骤�
 ```bash
 cd "$MPAS_SRC"
 case_dir="$MPAS_CASES/global480"
-python3 examples/run_case.py global480 mesh
-python3 examples/run_case.py global480 atmos-input
+bash examples/cases/global480/run.sh mesh
+bash examples/cases/global480/run.sh atmos-input
 ls -lh "$case_dir"/mesh/{mesh.static.nc,mesh.graph.info.part.4,colm.mesh.nc}
 cat "$case_dir/case7/namelist.init_atmosphere"
 ls -lh "$case_dir/case7/mpas.init.nc"
@@ -40,9 +40,9 @@ ls -lh "$case_dir/case7/mpas.init.nc"
 
 ```bash
 cd "$MPAS_SRC"
-python3 examples/run_case.py global480 land-surface
+bash examples/cases/global480/run.sh land-surface
 cat "$case_dir/land/colm.nml"
-python3 examples/run_case.py global480 land-init
+bash examples/cases/global480/run.sh land-init
 ls -ld "$case_dir/land/global480"/{landdata,restart/const,restart/2010-296-00000}
 tail -10 "$case_dir/land/mksrfdata.log"
 tail -10 "$case_dir/land/mkinidata.log"
@@ -54,7 +54,7 @@ CoLM 使用 2010 年土地覆盖和 2010-10-23 00 UTC 冷启动状态；经纬�
 
 ```bash
 cd "$MPAS_SRC"
-python3 examples/run_case.py global480 run
+bash examples/cases/global480/run.sh run
 for scheme in noah colm; do
     echo "$scheme"
     grep -E 'config_(dt|start_time|stop_time|lsm_scheme|apply_lbcs|sst_update)' \
@@ -62,8 +62,8 @@ for scheme in noah colm; do
     ncdump -v xtime "$case_dir/run/$scheme/diag.2010-10-23_00.30.00.nc" | tail -6
 done
 ls -ld "$case_dir/land/global480/restart/2010-296-00600"
-python3 examples/run_case.py global480 resume
-python3 examples/run_case.py global480 compare
+bash examples/cases/global480/run.sh resume
+bash examples/cases/global480/run.sh compare
 cat "$case_dir/comparison.csv"
 ```
 

@@ -394,6 +394,8 @@ CoLM 要求 MPAS 使用 Gregorian 历法和整秒时钟，近地层方案启用�
 
 ## 三个算例
 
+每个算例都提供自己的 `download.sh` 与 `run.sh`。默认将输入下载到该算例的 `data/`，各阶段输出也保存在该算例目录下。 [三个算例的下载及运行入口](../examples/cases/README.md)
+
 ### 例一：中国区域
 
 [从零复现中国 120 公里 ERA5 算例](examples/china120.zh-CN.md)。从安装和数据目录开始，逐步裁剪网格、制备三类大气输入和 CoLM 地表、跑 12 小时、从 06 UTC 续跑，并在 tms17l 上准备十年试验。
