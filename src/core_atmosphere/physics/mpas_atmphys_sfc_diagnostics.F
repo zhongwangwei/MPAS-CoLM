@@ -76,8 +76,12 @@
  call mpas_pool_get_array(sfc_input,'xland'   ,xland)
 
  sf_select: select case(trim(lsm_scheme))
-    case("sf_noah")
-       do i = 1,nCellsSolve
+    case("sf_noah","sf_colm")
+       do i = its,ite
+          if(lsm_scheme == 'sf_colm' .and. xland(i) <= 1.5_RKIND .and. xice(i) < xice_threshold) then
+             th2m(i) = t2m(i)*(P0/psfc(i))**rcp
+             cycle
+          endif
           rho = psfc(i)/(R_d*tsk(i))
           if(cqs2(i) .lt. 1.e-5) then
              q2(i) = qsfc(i)

@@ -1,0 +1,275 @@
+#include <define.h>
+
+MODULE MOD_LAIReadin
+
+!-----------------------------------------------------------------------
+   USE MOD_Precision
+   IMPLICIT NONE
+   SAVE
+
+! PUBLIC MEMBER FUNCTIONS:
+   PUBLIC :: LAI_readin
+
+
+!-----------------------------------------------------------------------
+
+CONTAINS
+
+!-----------------------------------------------------------------------
+
+
+   SUBROUTINE LAI_readin (year, time, dir_landdata)
+!=======================================================================
+!  Read in the LAI, the LAI dataset was created by Yuan et al. (2011)
+!  http://globalchange.bnu.edu.cn
+!
+!  Created by Yongjiu Dai, March, 2014
+!=======================================================================
+
+   USE MOD_Precision
+   USE MOD_Namelist
+   USE MOD_SPMD_Task
+   USE MOD_UserDefFun
+   USE MOD_NetCDFVector
+   USE MOD_LandPatch
+   USE MOD_Vars_TimeInvariants
+   USE MOD_Vars_TimeVariables
+
+   USE MOD_Vars_Global
+   USE MOD_Const_LC
+   USE MOD_LandPFT
+   USE MOD_Vars_PFTimeVariables
+#ifdef SinglePoint
+   USE MOD_SingleSrfdata
+#endif
+
+   IMPLICIT NONE
+
+   integer, intent(in) :: year, time
+   character(len=256), intent(in) :: dir_landdata
+
+   ! Local variables
+   integer :: iyear, itime
+   character(len=256) :: cyear, ctime
+   character(len=256) :: landdir, lndname
+   integer :: m, npatch, pc, ps, pe
+
+#ifdef LULC_USGS
+   real(r8), dimension(24), parameter :: &   ! Maximum fractional cover of vegetation [-]
+      vegc=(/1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, &
+             1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, &
+             1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0 /)
+#endif
+
+      ! READ in Leaf area index and stem area index
+
+      landdir = trim(dir_landdata) // '/LAI'
+
+#ifdef SinglePoint
+IF ((.not. DEF_URBAN_RUN)) THEN
+      IF (USE_SITE_LAI) THEN
+         iyear = minloc(abs(SITE_LAI_year-year), dim=1)
+      ELSE
+         iyear = findloc_ud(SITE_LAI_year == min(DEF_LAI_END_YEAR, max(DEF_LAI_START_YEAR,year)))
+      ENDIF
+
+      IF (.not. DEF_LAI_MONTHLY) THEN
+         itime = (time-1)/8 + 1
+      ENDIF
+ENDIF
+#endif
+
+IF (DEF_USE_LCT) THEN
+
+#ifdef SinglePoint
+IF ((.not. DEF_URBAN_RUN)) THEN
+      IF (DEF_LAI_MONTHLY) THEN
+         tlai(:) = SITE_LAI_monthly(time,iyear)
+         tsai(:) = SITE_SAI_monthly(time,iyear)
+      ELSE
+         tlai(:) = SITE_LAI_8day(itime,iyear)
+      ENDIF
+ENDIF
+#else
+      IF (DEF_LAI_MONTHLY) THEN
+         write(cyear,'(i4.4)') min(DEF_LAI_END_YEAR, max(DEF_LAI_START_YEAR,year) )
+         write(ctime,'(i2.2)') time
+
+         lndname = trim(landdir)//'/'//trim(cyear)//'/LAI_patches'//trim(ctime)//'.nc'
+         IF (ncio_vector_exist (lndname, 'LAI_patches', landpatch)) then
+            CALL ncio_read_vector (lndname, 'LAI_patches', landpatch, tlai)
+         ELSE
+            IF (p_is_master) THEN
+               write(*,*) 'Warning: LAI_patches can not be found in ', trim(lndname)
+            ENDIF
+         ENDIF
+
+         lndname = trim(landdir)//'/'//trim(cyear)//'/SAI_patches'//trim(ctime)//'.nc'
+         IF (ncio_vector_exist (lndname, 'SAI_patches', landpatch)) then
+            CALL ncio_read_vector (lndname, 'SAI_patches', landpatch, tsai)
+         ELSE
+            IF (p_is_master) THEN
+               write(*,*) 'Warning: SAI_patches can not be found in ', trim(lndname)
+            ENDIF
+         ENDIF
+      ELSE
+         write(cyear,'(i4.4)') min(DEF_LAI_END_YEAR, max(DEF_LAI_START_YEAR,year) )
+         write(ctime,'(i3.3)') time
+
+         lndname = trim(landdir)//'/'//trim(cyear)//'/LAI_patches'//trim(ctime)//'.nc'
+         IF (ncio_vector_exist (lndname, 'LAI_patches', landpatch)) then
+            CALL ncio_read_vector (lndname, 'LAI_patches', landpatch, tlai)
+         ELSE
+            IF (p_is_master) THEN
+               write(*,*) 'Warning: LAI_patches can not be found in ', trim(lndname)
+            ENDIF
+         ENDIF
+      ENDIF
+#endif
+
+      IF (p_is_worker) THEN
+         IF (numpatch > 0) THEN
+
+            DO npatch = 1, numpatch
+               m = patchclass(npatch)
+IF (DEF_URBAN_RUN) THEN
+               IF(m == URBAN) CYCLE
+ENDIF
+               IF(m == 0 .or. m == WATERBODY)THEN
+                  fveg(npatch)  = 0.
+                  tlai(npatch)  = 0.
+                  tsai(npatch)  = 0.
+                  green(npatch) = 0.
+               ELSE
+                  fveg(npatch)  = fveg0(m)     !fraction of veg. cover
+                  IF (fveg0(m) > 0) THEN
+                     tlai(npatch)  = tlai(npatch)/fveg0(m)   !leaf area index
+                     IF (DEF_LAI_MONTHLY) THEN
+                        tsai(npatch) = tsai(npatch)/fveg0(m) !stem are index
+                     ELSE
+                        tsai(npatch) = sai0(m) !stem are index
+                     ENDIF
+                     green(npatch) = 1.        !fraction of green leaf
+                  ELSE
+                     tlai(npatch)  = 0.
+                     tsai(npatch)  = 0.
+                     green(npatch) = 0.
+                  ENDIF
+               ENDIF
+            ENDDO
+
+         ENDIF
+      ENDIF
+
+ENDIF
+
+IF (DEF_USE_PFT .or. DEF_USE_PC) THEN
+
+#ifdef SinglePoint
+
+IF ((.not. DEF_URBAN_RUN)) THEN
+      IF (.not. DEF_USE_LAIFEEDBACK)THEN
+         IF (patchtypes(SITE_landtype) == 0) THEN
+            tlai_p(:) = pack(SITE_LAI_pfts_monthly(:,time,iyear), SITE_pctpfts > 0.)
+            tsai_p(:) = pack(SITE_SAI_pfts_monthly(:,time,iyear), SITE_pctpfts > 0.)
+            ! each patch sums its own PFTs (a multi-crop site has one patch per crop with
+            ! SITE_pctpfts = 1, so the all-site sum added every crop's LAI to every patch);
+            ! a natural site has one patch spanning all PFTs, i.e. the same sum as before
+            DO npatch = 1, numpatch
+               ps = patch_pft_s(npatch)
+               pe = patch_pft_e(npatch)
+               tlai(npatch) = sum (SITE_LAI_pfts_monthly(ps:pe,time,iyear) * SITE_pctpfts(ps:pe))
+               tsai(npatch) = sum (SITE_SAI_pfts_monthly(ps:pe,time,iyear) * SITE_pctpfts(ps:pe))
+            ENDDO
+         ELSE
+            tlai(:) = SITE_LAI_monthly(time,iyear)
+            tsai(:) = SITE_SAI_monthly(time,iyear)
+         ENDIF
+      ELSE
+         IF (patchtypes(SITE_landtype) == 0) THEN
+            tsai_p(:) = pack(SITE_SAI_pfts_monthly(:,time,iyear), SITE_pctpfts > 0.)
+            DO npatch = 1, numpatch
+               ps = patch_pft_s(npatch)
+               pe = patch_pft_e(npatch)
+               tsai(npatch) = sum (SITE_SAI_pfts_monthly(ps:pe,time,iyear) * SITE_pctpfts(ps:pe))
+            ENDDO
+         ELSE
+            tsai(:) = SITE_SAI_monthly(time,iyear)
+         ENDIF
+      ENDIF
+ENDIF
+#else
+
+      write(cyear,'(i4.4)') min(DEF_LAI_END_YEAR, max(DEF_LAI_START_YEAR,year) )
+      write(ctime,'(i2.2)') time
+
+      IF (.not. DEF_USE_LAIFEEDBACK)THEN
+         lndname = trim(landdir)//'/'//trim(cyear)//'/LAI_patches'//trim(ctime)//'.nc'
+         IF (ncio_vector_exist (lndname, 'LAI_patches', landpatch)) then
+            CALL ncio_read_vector (lndname, 'LAI_patches', landpatch, tlai)
+         ELSE
+            IF (p_is_master) THEN
+               write(*,*) 'Warning: LAI_patches can not be found in ', trim(lndname)
+            ENDIF
+         ENDIF
+      ENDIF
+
+      lndname = trim(landdir)//'/'//trim(cyear)//'/SAI_patches'//trim(ctime)//'.nc'
+      IF (ncio_vector_exist (lndname, 'SAI_patches', landpatch)) then
+         CALL ncio_read_vector (lndname, 'SAI_patches', landpatch, tsai)
+      ELSE
+         IF (p_is_master) THEN
+            write(*,*) 'Warning: SAI_patches can not be found in ', trim(lndname)
+         ENDIF
+      ENDIF
+
+      IF (.not. DEF_USE_LAIFEEDBACK)THEN
+         lndname = trim(landdir)//'/'//trim(cyear)//'/LAI_pfts'//trim(ctime)//'.nc'
+         IF (ncio_vector_exist (lndname, 'LAI_pfts', landpft)) then
+            CALL ncio_read_vector (lndname, 'LAI_pfts', landpft, tlai_p)
+         ELSE
+            IF (p_is_master) THEN
+               write(*,*) 'Warning: LAI_pfts can not be found in ', trim(lndname)
+            ENDIF
+         ENDIF
+      ENDIF
+
+      lndname = trim(landdir)//'/'//trim(cyear)//'/SAI_pfts'//trim(ctime)//'.nc'
+      IF (ncio_vector_exist (lndname, 'SAI_pfts', landpft)) then
+         CALL ncio_read_vector (lndname, 'SAI_pfts', landpft, tsai_p)
+      ELSE
+         IF (p_is_master) THEN
+            write(*,*) 'Warning: SAI_pfts can not be found in ', trim(lndname)
+         ENDIF
+      ENDIF
+
+#endif
+
+      IF (p_is_worker) THEN
+         IF (numpatch > 0) THEN
+            DO npatch = 1, numpatch
+               m = patchclass(npatch)
+
+IF (DEF_URBAN_RUN) THEN
+               IF (m == URBAN) CYCLE
+ENDIF
+               !TODO@yuan: may need to revise patch LAI/SAI
+               green(npatch) = 1.
+               fveg (npatch) = fveg0(m)
+
+               IF (m == WATERBODY) THEN
+                  fveg(npatch)  = 0.
+                  tlai(npatch)  = 0.
+                  tsai(npatch)  = 0.
+                  green(npatch) = 0.
+               ENDIF
+
+            ENDDO
+         ENDIF
+      ENDIF
+
+ENDIF
+
+   END SUBROUTINE LAI_readin
+
+END MODULE MOD_LAIReadin

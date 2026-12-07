@@ -54,6 +54,15 @@ OBJS = \
 	mpas_atmphys_update.o              \
 	mpas_atmphys_vars.o
 
+ifeq ($(COLM),1)
+OBJS += mpas_atmphys_driver_lsm_colm.o
+
+mpas_atmphys_driver_lsm_colm.o: mpas_atmphys_constants.o mpas_atmphys_utilities.o mpas_atmphys_vars.o \
+                               $(COLM_DIR)/libcolm.a
+
+mpas_atmphys_driver.o mpas_atmphys_init.o mpas_atmphys_finalize.o: mpas_atmphys_driver_lsm_colm.o
+endif
+
 lookup_tables:
 	./checkout_data_files.sh
 

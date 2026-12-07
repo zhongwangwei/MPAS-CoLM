@@ -1,0 +1,147 @@
+#include <define.h>
+
+MODULE MOD_FireData
+!-----------------------------------------------------------------------
+! !DESCRIPTION:
+!  This module read in fire data.
+!
+!  Original:
+!  2023, Lu Xingjie and Zhang Shupeng: prepare the original version of
+!        the fire data module.
+!-----------------------------------------------------------------------
+
+   USE MOD_Grid
+   USE MOD_SpatialMapping
+   USE MOD_Vars_TimeInvariants, only: abm_lf, gdp_lf, peatf_lf
+   USE MOD_Vars_TimeVariables,  only: hdm_lf
+   IMPLICIT NONE
+
+   character(len=256) :: file_fire
+
+   type(grid_type) :: grid_fire
+   type(spatial_mapping_type) :: mg2p_fire
+
+CONTAINS
+
+   SUBROUTINE init_fire_data (YY, lulcc_call)
+
+!-----------------------------------------------------------------------
+! !DESCRIPTION:
+!  open fire netcdf file from DEF_dir_runtime, read latitude and
+!  longitude info.  Initialize fire data read in.
+!-----------------------------------------------------------------------
+
+   USE MOD_SPMD_Task
+   USE MOD_Namelist
+   USE MOD_Grid
+   USE MOD_NetCDFSerial
+   USE MOD_NetCDFBlock
+   USE MOD_LandPatch
+   USE MOD_RangeCheck
+   IMPLICIT NONE
+
+      integer, intent(in) :: YY
+      logical, intent(in), optional :: lulcc_call
+
+      ! Local Variables
+      real(r8), allocatable :: lat(:), lon(:)
+      type(block_data_real8_2d) :: f_xy_fire
+
+      IF (present(lulcc_call)) THEN
+         CALL mg2p_fire%forc_free_mem ()
+      ENDIF
+
+!      file_fire = trim(DEF_dir_runtime) // '/fire/abm_colm_double_fillcoast.nc'
+      file_fire = trim(DEF_dir_runtime) // '/fire/abm_colm_double_fillcoast_c260910.nc'
+
+      CALL ncio_read_bcast_serial (file_fire, 'lat', lat)
+      CALL ncio_read_bcast_serial (file_fire, 'lon', lon)
+
+      CALL grid_fire%define_by_center (lat, lon)
+
+      CALL mg2p_fire%build_arealweighted (grid_fire, landpatch)
+
+      IF (allocated(lon)) deallocate(lon)
+      IF (allocated(lat)) deallocate(lat)
+
+      IF (p_is_io) THEN
+         CALL allocate_block_data (grid_fire, f_xy_fire)
+      ENDIF
+
+!      file_fire = trim(DEF_dir_runtime) // '/fire/abm_colm_double_fillcoast.nc'
+      file_fire = trim(DEF_dir_runtime) // '/fire/abm_colm_double_fillcoast_c260910.nc'
+      IF (p_is_io) THEN
+         CALL ncio_read_block (file_fire, 'abm', grid_fire, f_xy_fire)
+      ENDIF
+      CALL mg2p_fire%grid2pset (f_xy_fire, abm_lf)
+      IF (DEF_USE_RangeCheck) THEN
+      CALL check_vector_data ('abm', abm_lf)
+      ENDIF
+
+!      file_fire = trim(DEF_dir_runtime) // '/fire/peatf_colm_360x720_c100428.nc'
+      file_fire = trim(DEF_dir_runtime) // '/fire/peatf_colm_360x720_c260910.nc'
+      IF (p_is_io) THEN
+         CALL ncio_read_block (file_fire, 'peatf', grid_fire, f_xy_fire)
+      ENDIF
+      CALL mg2p_fire%grid2pset (f_xy_fire, peatf_lf)
+      IF (DEF_USE_RangeCheck) THEN
+      CALL check_vector_data ('peatf', peatf_lf)
+      ENDIF
+
+!      file_fire = trim(DEF_dir_runtime) // '/fire/gdp_colm_360x720_c100428.nc'
+      file_fire = trim(DEF_dir_runtime) // '/fire/gdp_colm_360x720_fix_c100428.nc'
+      IF (p_is_io) THEN
+         CALL ncio_read_block (file_fire, 'gdp', grid_fire, f_xy_fire)
+      ENDIF
+      CALL mg2p_fire%grid2pset (f_xy_fire, gdp_lf)
+      IF (DEF_USE_RangeCheck) THEN
+      CALL check_vector_data ('gdp', gdp_lf)
+      ENDIF
+
+      CALL update_hdm_data (YY)
+
+   END SUBROUTINE init_fire_data
+
+   SUBROUTINE update_hdm_data (YY)
+!-----------------------------------------------------------------------
+!
+! !DESCRIPTION:
+!  Read in the Fire data from CLM5 dataset (month when crop fire peak
+!  (abm), GDP, peatland fraction (peatf), and population density
+!
+!  Original: Xingjie Lu and Shupeng Zhang, 2022
+!-----------------------------------------------------------------------
+
+   USE MOD_SPMD_Task
+   USE MOD_DataType
+   USE MOD_Namelist
+   USE MOD_NetCDFBlock
+   USE MOD_RangeCheck
+   IMPLICIT NONE
+
+   integer, intent(in) :: YY
+
+   ! Local Variables
+   type(block_data_real8_2d) :: f_xy_fire
+   integer :: itime
+
+      itime = max(1850,min(YY,2016)) - 1849
+
+      file_fire = trim(DEF_dir_runtime) &
+!         // '/fire/colmforc.Li_2017_HYDEv3.2_CMIP6_hdm_0.5x0.5_AVHRR_simyr1850-2016_c180202.nc'
+         // '/fire/colmforc.Li_2025_CMIP7_hdm_0.5x0.5_simyr1850-2025_c251013.nc'
+
+      IF (p_is_io) THEN
+         CALL allocate_block_data  (grid_fire, f_xy_fire)
+         CALL ncio_read_block_time (file_fire, 'hdm', grid_fire, itime, f_xy_fire)
+      ENDIF
+
+      CALL mg2p_fire%grid2pset (f_xy_fire, hdm_lf)
+
+      IF (DEF_USE_RangeCheck) THEN
+      CALL check_vector_data ('hdm', hdm_lf)
+      ENDIF
+
+   END SUBROUTINE update_hdm_data
+
+END MODULE MOD_FireData

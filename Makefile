@@ -754,6 +754,22 @@ else # Not using PIO, using SMIOL
 	FCINCLUDES += -I$(PWD)/src/external/SMIOL
 endif
 
+ifeq "$(COLM)" "1"
+ifeq "$(CORE)" "atmosphere"
+export COLM_DIR := $(CURDIR)/colm
+FCINCLUDES += -I$(COLM_DIR)/.bld
+LIBS += $(COLM_DIR)/libcolm.a -fopenmp
+ifeq "$(LAPACK)" ""
+ifeq "$(shell uname -s)" "Darwin"
+LIBS += -framework Accelerate
+else
+LIBS += -llapack -lblas
+endif
+endif
+override CPPFLAGS += -DMPAS_COLM
+endif
+endif
+
 ifneq "$(NETCDF)" ""
 ifneq ($(wildcard $(NETCDF)/lib/libnetcdf.*), )
 	NETCDFLIBLOC = lib
@@ -1536,6 +1552,16 @@ else
 SCOTCH_MESSAGE = "MPAS was NOT linked with the Scotch graph partitioning library."
 endif
 
+ifdef COLM_DIR
+MAIN_DEPS += colm_lib
+
+.PHONY: colm_lib
+colm_lib:
+	@test "$(FC_SERIAL)" = gfortran || { echo "CoLM requires the GNU Fortran build target"; exit 1; }
+	$(MAKE) -C "$(COLM_DIR)" FF="$(FC) -fopenmp" CC="$(CC)" \
+	    $(if $(NETCDFF)$(NETCDF),NETCDF_INC="$(or $(NETCDFF),$(NETCDF))/include") lib
+endif
+
 mpas_main: $(MAIN_DEPS)
 	cd src; $(MAKE) FC="$(FC)" \
                  CC="$(CC)" \
@@ -1585,6 +1611,9 @@ endif
 	@echo "*******************************************************************************"
 clean:
 	cd src; $(MAKE) clean RM="$(RM)" CORE="$(CORE)" AUTOCLEAN="$(AUTOCLEAN)"
+ifdef COLM_DIR
+	$(MAKE) -C "$(COLM_DIR)" clean
+endif
 	$(RM) $(EXE_NAME)
 	$(RM) namelist.$(NAMELIST_SUFFIX).defaults
 	$(RM) streams.$(NAMELIST_SUFFIX).defaults

@@ -626,6 +626,10 @@ module atm_core
       use mpas_timer, only : mpas_timer_start, mpas_timer_stop
       use mpas_atm_boundaries, only : mpas_atm_update_bdy_tend
       use mpas_atm_diagnostics_manager, only : mpas_atm_diag_update, mpas_atm_diag_compute, mpas_atm_diag_reset
+#if defined(MPAS_COLM) && defined(DO_PHYSICS)
+      use mpas_atmphys_driver_lsm_colm, only : colm_clock_date
+      use mpas_colm_land, only : colm_land_restart
+#endif
    
       implicit none
    
@@ -640,6 +644,10 @@ module atm_core
       type (MPAS_Time_Type) :: currTime
       character(len=StrKIND) :: timeStamp
       character (len=StrKIND), pointer :: config_restart_timestamp_name
+#if defined(MPAS_COLM) && defined(DO_PHYSICS)
+      character (len=StrKIND), pointer :: config_lsm_scheme
+      integer :: colm_date(3), stream_write_error
+#endif
       integer :: itimestep
       integer :: iounit
 
@@ -662,6 +670,9 @@ module atm_core
       call mpas_get_timeInterval(mpas_get_clock_timestep(clock, ierr), dt=dt)
       call mpas_pool_get_config(domain % blocklist % configs, 'config_do_restart', config_do_restart)
       call mpas_pool_get_config(domain % blocklist % configs, 'config_restart_timestamp_name', config_restart_timestamp_name)
+#if defined(MPAS_COLM) && defined(DO_PHYSICS)
+      call mpas_pool_get_config(domain % blocklist % configs, 'config_lsm_scheme', config_lsm_scheme)
+#endif
 
       ! Avoid writing a restart file at the initial time
       call MPAS_stream_mgr_reset_alarms(domain % streamManager, streamID='restart', direction=MPAS_STREAM_OUTPUT, ierr=ierr)
@@ -860,6 +871,9 @@ module atm_core
          call mpas_timer_start('stream_output')
          call mpas_dmpar_get_time(output_start_time)
          call mpas_stream_mgr_write(domain % streamManager, ierr=ierr)
+#if defined(MPAS_COLM) && defined(DO_PHYSICS)
+         stream_write_error = ierr
+#endif
          call mpas_dmpar_get_time(output_stop_time)
          call mpas_timer_stop('stream_output')
          if (ierr /= MPAS_STREAM_MGR_NOERR .and. &
@@ -893,6 +907,14 @@ module atm_core
          ! Only after we've successfully written the restart file should we we
          !    write the restart_timestamp file
          if (MPAS_stream_mgr_ringing_alarms(domain % streamManager, streamID='restart', direction=MPAS_STREAM_OUTPUT, ierr=ierr)) then
+#if defined(MPAS_COLM) && defined(DO_PHYSICS)
+            if (config_lsm_scheme == 'sf_colm') then
+               if (stream_write_error /= MPAS_STREAM_MGR_NOERR) &
+                  call mpas_log_write('MPAS-CoLM restart stream write failed', messageType=MPAS_LOG_CRIT)
+               call colm_clock_date(currTime, colm_date)
+               call colm_land_restart(colm_date)
+            end if
+#endif
             if (domain % dminfo % my_proc_id == 0) then
                call mpas_new_unit(iounit)
                open(iounit,file=trim(config_restart_timestamp_name),form='formatted',status='replace')

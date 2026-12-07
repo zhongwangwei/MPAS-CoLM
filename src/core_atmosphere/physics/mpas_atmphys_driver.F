@@ -15,6 +15,9 @@
  use mpas_atmphys_driver_gwdo
  use mpas_atmphys_driver_lsm
  use mpas_atmphys_driver_lsm_noahmp
+#ifdef MPAS_COLM
+ use mpas_atmphys_driver_lsm_colm,only: driver_lsm_colm
+#endif
  use mpas_atmphys_driver_pbl
  use mpas_atmphys_driver_radiation_lw
  use mpas_atmphys_driver_radiation_sw 
@@ -297,6 +300,10 @@
                                     diag_physics_noahmp,output_noahmp,sfc_input,itimestep, &
                                     cellSolveThreadStart(thread),cellSolveThreadEnd(thread))
           enddo
+#ifdef MPAS_COLM
+       elseif(config_lsm_scheme == 'sf_colm') then
+          call driver_lsm_colm(block%configs,mesh,domain%clock,state,time_lev,diag,diag_physics,sfc_input)
+#endif
        endif
 
        call allocate_seaice(block%configs)

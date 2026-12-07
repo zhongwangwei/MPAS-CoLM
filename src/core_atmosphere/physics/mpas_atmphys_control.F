@@ -298,13 +298,18 @@
     
  elseif(.not. (config_lsm_scheme .eq. 'off '    .or. &
                config_lsm_scheme .eq. 'sf_noah' .or. &
-               config_lsm_scheme .eq. 'sf_noahmp')) then
+               config_lsm_scheme .eq. 'sf_noahmp' .or. &
+               config_lsm_scheme .eq. 'sf_colm')) then
  
     write(mpas_err_message,'(A,A20)') 'illegal value for land surface scheme: ', &
           trim(config_lsm_scheme)
     call physics_error_fatal(mpas_err_message)
 
  endif
+
+#ifndef MPAS_COLM
+ if(config_lsm_scheme == 'sf_colm') call physics_error_fatal('sf_colm requires an MPAS build with COLM=1')
+#endif
 
 !checks if any physics process is called. if not, return:
  moist_physics = .true.
@@ -369,7 +374,7 @@
 
     lsm_select: select case(trim(config_lsm_scheme))
 
-       case("sf_noah","sf_noahmp")
+       case("sf_noah","sf_noahmp","sf_colm")
        !initialize the thickness of the soil layers for the Noah scheme:
           do iCell = 1, nCells
              dzs(1,iCell) = 0.10_RKIND

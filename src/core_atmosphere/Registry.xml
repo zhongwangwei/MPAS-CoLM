@@ -2366,7 +2366,17 @@
                 <nml_option name="config_lsm_scheme" type="character" default_value="suite" in_defaults="false"
                      units="-"
                      description="configuration for land-surface schemes"
-                     possible_values="`suite',`sf_noah',`sf_noahmp`, `off'"/>
+                     possible_values="`suite',`sf_noah',`sf_noahmp',`sf_colm',`off'"/>
+
+                <nml_option name="config_colm_namelist" type="character" default_value="colm.nml" in_defaults="false"
+                     units="-"
+                     description="Path to the CoLM case namelist for sf_colm"
+                     possible_values="A readable CoLM namelist path"/>
+
+                <nml_option name="config_colm_co2" type="real" default_value="0.000420" in_defaults="false"
+                     units="mol mol^{-1}"
+                     description="Atmospheric CO2 mole fraction passed to CoLM"
+                     possible_values="A positive mole fraction below one"/>
 
                 <nml_option name="config_pbl_scheme" type="character" default_value="suite" in_defaults="false"
                      units="-"

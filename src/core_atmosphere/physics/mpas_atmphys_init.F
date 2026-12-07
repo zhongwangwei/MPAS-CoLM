@@ -13,6 +13,9 @@
 
  use mpas_atmphys_driver_convection,only: init_convection
  use mpas_atmphys_driver_lsm,only: init_lsm
+#ifdef MPAS_COLM
+ use mpas_atmphys_driver_lsm_colm,only: init_lsm_colm
+#endif
  use mpas_atmphys_driver_microphysics,only: init_microphysics
  use mpas_atmphys_driver_pbl,only: init_pbl
  use mpas_atmphys_driver_radiation_lw,only: init_radiation_lw
@@ -420,6 +423,10 @@ use mpas_stream_manager
        call init_lsm(dminfo,mesh,configs,diag_physics,sfc_input)
     elseif(config_lsm_scheme .eq. 'sf_noahmp') then
        call init_lsm_noahmp(configs,mesh,clock,diag_physics,diag_physics_noahmp,output_noahmp,sfc_input)
+#ifdef MPAS_COLM
+    elseif(config_lsm_scheme .eq. 'sf_colm') then
+       call init_lsm_colm(dminfo,configs,clock)
+#endif
     endif
  endif
 

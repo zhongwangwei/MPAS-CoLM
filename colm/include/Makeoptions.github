@@ -1,0 +1,69 @@
+# =======================================================
+# mpif90 - gfortran 
+# 
+
+  FF ?= mpif90 -fopenmp
+
+  PKG_CONFIG ?= pkg-config
+  NF_CONFIG ?= nf-config
+  NETCDF_INC ?= $(shell command -v $(NF_CONFIG) >/dev/null 2>&1 && $(NF_CONFIG) --includedir || echo /usr/include)
+  NETCDF_FLIBS ?= $(shell $(NF_CONFIG) --flibs 2>/dev/null || $(PKG_CONFIG) --libs netcdf-fortran netcdf)
+
+  MOD_CMD = -J
+
+  # Desktop releases default to optimized kernels.  The old full-check build
+  # remains available with COLM_KERNEL_PROFILE=debug.
+  COLM_KERNEL_PROFILE ?= production
+  FOPTS_COMMON = -fdefault-real-8 -fdefault-double-8 -ffree-form -g \
+                 -ffpe-trap=invalid,zero,overflow -fbacktrace -cpp \
+                 -ffree-line-length-0
+  GFORTRAN_MAJOR := $(shell $(word 1,$(FF)) -dumpversion 2>/dev/null | cut -d. -f1)
+  ifneq ($(shell test "$(GFORTRAN_MAJOR)" -ge 10 2>/dev/null && echo yes),)
+     FOPTS_COMMON += -fallow-argument-mismatch
+  endif
+  ifeq ($(shell uname -m),x86_64)
+     FOPTS_COMMON += -mcmodel=medium
+  endif
+
+  FOPTS_PRODUCTION = -O2 $(FOPTS_COMMON)
+  FOPTS_DEBUG = -O0 -fcheck=all $(FOPTS_COMMON)
+  ifeq ($(COLM_KERNEL_PROFILE),production)
+     FOPTS = $(FOPTS_PRODUCTION)
+  else ifeq ($(COLM_KERNEL_PROFILE),debug)
+     FOPTS = $(FOPTS_DEBUG)
+  else
+     $(error COLM_KERNEL_PROFILE must be production or debug)
+  endif
+
+  INCLUDE_DIR = -I../include -I../share -I../mksrfdata -I../mkinidata -I../main -I$(NETCDF_INC)
+  ifeq ($(shell uname -s),Darwin)
+     BLAS_LIBS ?= -framework Accelerate
+  else
+     BLAS_LIBS ?= -llapack -lblas
+  endif
+  LDFLAGS ?= $(NETCDF_FLIBS) $(BLAS_LIBS)
+
+
+
+#============================================================
+# CaMa-Flood Mkinclude (for Linux, gfortran)
+
+RM = /bin/rm -f
+CP = /bin/cp
+#----
+# Pre-Prosessing options
+# DMPI=-DUseMPI: activate when MPI parallelization is used
+# DCDF=-DUseCDF: activate when using netCDF, comment out when not needed
+# DATM=-DNoAtom: activate when OMP ATOMIC calculation should be avoided (bit identical simulation)
+#----
+#DMPI=-DUseMPI
+DCDF=-DUseCDF -DUseCDF_CMF
+#DATM=-DNoAtom
+CFLAGS=$(DMPI) $(DCDF) $(DATM) 
+#----
+GFORTRAN ?= $(shell command -v gfortran 2>/dev/null || echo gfortran)
+FCMP = $(GFORTRAN) -fopenmp
+FC   = $(GFORTRAN)
+
+LFLAGS =
+FFLAGS = -O3 -Wall -cpp -free -fimplicit-none -fbounds-check -fbacktrace 

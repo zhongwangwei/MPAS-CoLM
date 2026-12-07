@@ -10,6 +10,9 @@
  use mpas_pool_routines
 
  use mpas_atmphys_lsm_noahmpfinalize,only: sf_noahmp_deallocate
+#ifdef MPAS_COLM
+ use mpas_colm_land,only: colm_land_finalize
+#endif
  use module_mp_thompson
  use cires_ugwpv1_module
 
@@ -55,6 +58,10 @@
 
  if(trim(config_lsm_scheme) == 'sf_noahmp') &
     call sf_noahmp_deallocate
+
+#ifdef MPAS_COLM
+ if(trim(config_lsm_scheme) == 'sf_colm') call colm_land_finalize()
+#endif
 
  if(trim(config_microp_scheme) == 'mp_thompson'         .or. &
     trim(config_microp_scheme) == 'mp_thompson_aerosols') then
