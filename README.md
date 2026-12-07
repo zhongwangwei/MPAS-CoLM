@@ -7,9 +7,9 @@ MPAS 提供逐时间步的近地层气象、降水和辐射。CoLM 在陆面斑�
 ## 从哪里开始
 
 - [中文用户手册](docs/user-guide.zh-CN.md)覆盖依赖安装、资料下载、网格制备、初始场和边界场、双方案运行、重启、输出检查及常见问题。
-- [中国区域](docs/user-guide.zh-CN.md#例一中国区域)使用 120 公里网格和 ERA5，包含已验证的 12 小时耦合配置。
-- [美国本土区域](docs/user-guide.zh-CN.md#例二美国本土区域)演示如何裁剪区域网格并制作随时间变化的侧边界。
-- [全球区域](docs/user-guide.zh-CN.md#例三全球区域)使用 480 公里静态网格和 UCAR CFSR 样例起报。
+- [中国区域实操](docs/examples/china120.zh-CN.md)从网格和 ERA5 输入开始，完成 12 小时配对积分和续跑，并给出 tms17l 上的十年试验命令。
+- [美国本土区域实操](docs/examples/conus120.zh-CN.md)使用 120 公里 CONUS 网格，给出数据下载、初值、侧边界、陆面制备和双方案运行命令。
+- [全球实操](docs/examples/global480.zh-CN.md)使用 480 公里全球静态网格和 UCAR CFSR 样例起报，给出 30 分钟双方案短跑和续跑命令。
 
 ## 构建和运行
 

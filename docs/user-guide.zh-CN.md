@@ -46,6 +46,20 @@ python -m pip install numpy scipy netCDF4
 
 `NETCDF`、`NETCDFF` 和 `PNETCDF` 填安装前缀，包含 `include/` 与库目录。若运行时找不到共享库，用集群的环境模块或相应库目录设置 `LD_LIBRARY_PATH`。在 `tms17l` 上曾用 `source /opt/netcdf-stack-env.sh` 加载 GNU 工具链。该服务器上的中国试验工作区是 `/tera11/zhwei/mpas-colm-work`，可在下表所列目录找已有的输入和中间文件。
 
+在 tms17l 的 Ubuntu 环境里，如果没有 `gpmetis`，可以把系统包解压到自己的工具目录，无需安装到系统。其他环境可使用管理员提供的 METIS 模块。
+
+```bash
+mkdir -p "$MPAS_WORK/tools/metis"
+(
+    cd "$MPAS_WORK/tools/metis"
+    apt-get download metis libmetis5
+    for deb in ./*.deb; do dpkg-deb -x "$deb" install; done
+)
+export GPMETIS="$MPAS_WORK/tools/metis/install/usr/bin/gpmetis"
+export PATH="$(dirname "$GPMETIS"):$PATH"
+export LD_LIBRARY_PATH="$MPAS_WORK/tools/metis/install/usr/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}"
+```
+
 | 工作区内的目录 | 内容 |
 |---|---|
 | `data/era5-china/` | ARCO ERA5 中国子域的分月下载 |
@@ -122,9 +136,12 @@ mkdir -p "$MPAS_WORK/data/era5-wps"
 cd "$MPAS_WORK/data/era5-wps"
 # 此例把气压层、单层、地面气压和静态场分开放，按实际存放路径修改。
 era5_dirs=/data/era5/pl,/data/era5/sfc,/data/era5/sp,/data/era5/invariant
-python "$MPAS_WORK/tools/era5_to_int/era5_to_int.py" \
-    --isobaric --path "$era5_dirs" 2001-01-01_00 2001-01-02_00 6
-ls -lh ERA5:2001-01-*
+mkdir -p met sst
+converter="$MPAS_WORK/tools/era5_to_int/era5_to_int.py"
+(cd met && python "$converter" --isobaric --path "$era5_dirs" 2001-01-01_00 2001-01-01_12 6)
+(cd sst && python "$converter" --isobaric --path "$era5_dirs" \
+    --variables LANDSEA,SST,SEAICE 2001-01-01_00 2001-01-02_00 24)
+ls -lh met/ERA5:2001-01-* sst/ERA5:2001-01-*
 ```
 
 采用 **CDS 的 GRIB** 时，在下载页选择上述两类资料，接受数据条款，保存 CDS 生成的 API 请求脚本，按月请求气压层和地面文件。用 WPS `ungrib.exe`、匹配 ERA5 GRIB 编码的 `Vtable` 和 `out_format='WPS'` 转成中间文件，设置所需前缀、UTC 起止时间和 `interval_seconds`。核对 ungrib 日志，确保气压层、比湿、海表和四层土壤所需变量确实写出。通用 ECMWF Vtable 要按具体 GRIB 版本及变量编码核对。 [CDS API 配置](https://cds.climate.copernicus.eu/en/how-to-api) · [WPS 输入和变量表说明](https://www2.mmm.ucar.edu/wrf/site/input_data.html)
@@ -182,7 +199,7 @@ test -s mesh.graph.info.part.16
 | **case 9** 区域侧边界 | `config_init_case=9`，设置驱动的起止时刻，`config_fg_interval=21600` 对应 6 小时。使用 case 7 同一套垂直网格。 | `input` 读 case 7 的 `mpas.init.nc`，另给闲置的 `output` 一个不同文件名。`lbc` 流写 `lbc.$Y-$M-$D_$h.$m.$s.nc`，`output_interval="06:00:00"`、`filename_interval="output_interval"`，保持 `packages="lbcs"`。 |
 | **case 8** 海温海冰 | `config_init_case=8`，设置日更新的起止时间，`config_fg_interval=86400`，`config_sfc_prefix` 为含海表场的 WPS 前缀。`&preproc_stages` 中启用 `config_input_sst` 和 `config_frac_seaice`，关闭 `config_static_interp`、`config_native_gwd_static`、`config_vertical_grid`、`config_met_interp`。 | `input` 读 `mesh.static.nc`。`surface` 流写 `sfc_update.nc`，`output_interval="1_00:00:00"`、`filename_interval="none"`，保持 `packages="sfc_update"`。 |
 
-起止时间和 case 编号在 `&nhyd_model` 组。在 `&data_sources` 中设置 `config_met_prefix='ERA5'` 或 `'CFSR'`，使之与文件前缀一致。上面的 NCAR 转换会将海表场写在同一 `ERA5:` 文件中，可以设 `config_sfc_prefix='ERA5'`。区域需要制作 LBC，全球无需运行 case 9。case 8 和 case 9 的流间隔必须与 `config_fg_interval` 相等。 [UCAR case 7/8/9 说明](https://www2.mmm.ucar.edu/projects/mpas/site/documentation/users_guide/model_options.html)
+起止时间和 case 编号在 `&nhyd_model` 组。在 `&data_sources` 中设置 `config_met_prefix='ERA5'` 或 `'CFSR'`，使之与文件前缀一致。用上面的 NCAR 转换命令时，将 `met/` 的文件给 case 7/9，将 `sst/` 的文件给 case 8，后者可设 `config_sfc_prefix='ERA5'`。仓库案例下载器将海表文件另命名为 `ERA5_SST:`。海表文件保持独立，避免初始化程序读到地表肤温后覆盖海温。区域需要制作 LBC，全球无需运行 case 9。case 8 和 case 9 的流间隔必须与 `config_fg_interval` 相等。 [UCAR case 7/8/9 说明](https://www2.mmm.ucar.edu/projects/mpas/site/documentation/users_guide/model_options.html)
 
 维度和单位要与实际中间文件一致。已验证的 ERA5 配置在 `&dimensions` 中使用 `config_nvertlevels=55`、`config_nsoillevels=4`、`config_nfgsoillevels=4`、`config_nfglevels=38`（37 个气压层加近地面记录），在 `&vertical_grid` 中设置 `config_ztop=30000.0` 和地形混合选项，在 `&data_sources` 中设置 `config_use_spechumd=.true.`。使用 UCAR 的 CFSR 样例时可用 `config_nfglevels=38` 和 `config_use_spechumd=.false.`。更换气象来源时，查看初始化日志的层数及字段检查结果。
 
@@ -379,64 +396,15 @@ CoLM 要求 MPAS 使用 Gregorian 历法和整秒时钟，近地层方案启用�
 
 ### 例一：中国区域
 
-这个例子采用 120 公里父网格 `x1.40962`，ERA5 起报时间为 **2001-01-01 00 UTC**。先做 12 小时成对试跑。以下域定义是实际裁剪时采用的输入。裁剪工具会生成边界缓冲区，最终范围以输出网格为准。
-
-```text
-Name: china120
-Type: custom
-Point: 36.0, 104.0
-55.0, 71.0
-55.0, 136.0
-17.0, 136.0
-17.0, 71.0
-```
-
-把它保存为 `china120.pts`，在算例的网格目录内运行：
-
-```bash
-python "$MPAS_WORK/tools/MPAS-Limited-Area/create_region" china120.pts \
-    "$MPAS_WORK/data/mpas120/x1.40962.static.nc"
-mv china120.region.nc mesh.static.nc
-cp china120.graph.info mesh.graph.info
-gpmetis mesh.graph.info 16
-```
-
-1. 建 00、06、12 UTC 的 LBC，并准备 1 月 1 日和 2 日 00 UTC 海表输入。ARCO 方案的资料取自 **5–71°N、53–154°E**。换网格时重新核对边界外缘是否都被覆盖。
-2. 用父网格生成 0.125° 的 CoLM 栅格并映射到区域 ID。按上面的 `colm.nml` 思路使用 2001 年陆面资料，制备 00 UTC 冷启动状态。
-3. 两种方案均用 16 进程、300 秒步长、相同 ERA5 输入跑到 12 UTC。此前同网格 3,397 格点已完成这两组试跑。
-4. 做 2001–2010 年连续对照时，把 MPAS 和 CoLM 的停止时间都延长至 `2011-01-01_00:00:00`，补齐六小时侧边界和逐日海表文件。两组使用相同的输出时刻和独立的检查点。需要跨年变化的植被叶面积指数（LAI）时，使用 `DEF_LAI_MONTHLY=.true.`、`DEF_LAI_CHANGE_YEARLY=.true.`，并在 `mksrfdata.x` 前准备覆盖这些年份的原始 LAI。固定季节循环的试验可用月 LAI、设 `DEF_LAI_CHANGE_YEARLY=.false.`，按 `DEF_LC_YEAR` 生成一套月场供各年循环使用。
+[从零复现中国 120 公里 ERA5 算例](examples/china120.zh-CN.md)。从安装和数据目录开始，逐步裁剪网格、制备三类大气输入和 CoLM 地表、跑 12 小时、从 06 UTC 续跑，并在 tms17l 上准备十年试验。
 
 ### 例二：美国本土区域
 
-本例示范将相同流程移到美国本土，使用 120 公里网格和同批 ERA5 资料。区域配置采用 MPAS-Limited-Area 随附的 CONUS 多边形。下面是配置示例，尚未在本项目跑完整套美国算例。
-
-```bash
-python "$MPAS_WORK/tools/MPAS-Limited-Area/create_region" \
-    "$MPAS_WORK/tools/MPAS-Limited-Area/docs/points-examples/conus.custom.pts" \
-    "$MPAS_WORK/data/mpas120/x1.40962.static.nc"
-mv conus.region.nc mesh.static.nc
-cp conus.graph.info mesh.graph.info
-gpmetis mesh.graph.info 16
-```
-
-1. 先按裁剪后 `latCell`、`lonCell` 和边界范围决定 ERA5 下载框。采用东西经表示时，确认美国经度的负号，或在转换时统一 0–360° 经度坐标。用覆盖整个区域的资料生成 case 7、9、8 输出。
-2. 复用同一 120 公里父网格栅格，重新映射成 CONUS 区域 ID。将 `DEF_CASE_NAME` 改为 `conus120`，用美国区域的 CoLM 经纬边界和独立输出路径重新运行 `mksrfdata.x` 和 `mkinidata.x`。
-3. 分别配置 `sf_noahmp` 与 `sf_colm`，短试跑可仍选 2001-01-01 00–12 UTC、16 进程、300 秒，保持 `config_apply_lbcs=.true.`。两组共享这份 CONUS 的初值、海表和 LBC；输出各自存放。美国域需重新制作陆面参数和边界，全球父静态文件与原始资料可以共享。
+[从零配置美国本土 120 公里 ERA5 算例](examples/conus120.zh-CN.md)。给出 CONUS 多边形、下载三时次大气和两次海表场的命令，以及美国子域的陆面制备、运行和重启步骤。
 
 ### 例三：全球区域
 
-使用原始 **480 公里 x1.2562** 静态网格和 **2010-10-23 00 UTC** CFSR 起报资料。先用 30 分钟检验从数据读入到陆面反馈的链路。全球的完整 CoLM 预处理要处理所有原始陆地，明显比区域短跑的制备耗时。
-
-1. 将 `x1.2562.static.nc` 和同网格图文件放入网格目录，采用 `gpmetis mesh.graph.info 4` 生成分区。CFSR 文件链接到 case 7 的目录，只做起报初值，设 `config_met_prefix='CFSR'` 且 `config_blend_bdy_terrain=.false.`。
-2. 直接栅格化全球父网格，不需区域裁剪或 ID 转换：
-
-   ```bash
-   python "$MPAS_SRC/colm/mpas_to_colm_mesh.py" \
-       "$MPAS_WORK/data/mpas480/x1.2562.static.nc" global480.colm.nc --resolution 0.25
-   ```
-
-3. CoLM 用全球范围、`DEF_LC_YEAR=2010`、起报时刻 2010-10-23 00 UTC，生成整场陆面数据和初值。原始掩膜中有 660 个陆地格点；此前已核对这些 ID 均有 CoLM 斑块。
-4. 两组用 4 进程、600 秒步长、`config_len_disp=480000.0`、`config_apply_lbcs=.false.`。本例使用单时次 CFSR 短跑，海表维持初值，设 `config_sst_update=.false.`。延长为气候试验时，准备全球、随时变化的海温与海冰，并用 case 8 生成输入流。完整陆海掩膜的 Noah-MP 已通过 24 小时测试。已验证的全球 CoLM 24 小时重启试跑采用三个测试陆地格点。 [现有验证范围](../colm/README.md#验证范围)
+[从零配置全球 480 公里 CFSR 算例](examples/global480.zh-CN.md)。给出全球静态网格和单时次 CFSR 的下载命令、大气与陆面初值制作、30 分钟积分以及从第 10 分钟续跑的命令。
 
 ## 输出检查和方案比较
 
