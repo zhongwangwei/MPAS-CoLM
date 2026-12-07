@@ -4,6 +4,7 @@
 import argparse
 from datetime import datetime, timedelta
 from pathlib import Path
+import json
 import os
 import re
 import shlex
@@ -13,11 +14,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 
-CASES = {
-    "china120": ("x1.40962", "china120", "ERA5", 2001, 120_000, 300, 16, 33),
-    "conus120": ("x1.40962", "conus", "ERA5", 2001, 120_000, 300, 16, 33),
-    "global480": ("x1.2562", None, "CFSR", 2010, 480_000, 600, 4, 9),
-}
+CASES = ("china120", "conus120", "global480")
 STAMP = "%Y-%m-%d_%H:%M:%S"
 FILE_STAMP = "%Y-%m-%d_%H.%M.%S"
 LBC = "lbc.$Y-$M-$D_$h.$m.$s.nc"
@@ -149,7 +146,7 @@ def make_mesh(ctx):
     parent = require(ctx.data / f"{ctx.parent}.static.nc")
     graph = require(ctx.data / f"{ctx.parent}.graph.info")
     if ctx.region:
-        points = SOURCE / "examples" / f"{ctx.region}.pts"
+        points = SOURCE / "examples" / "cases" / ctx.case / "domain.pts"
         tool = path_env("MPAS_LIMITED_AREA", ctx.work / "tools/MPAS-Limited-Area") / "create_region"
         execute([sys.executable, require(tool), points, parent], directory, "create_region.log")
         (directory / f"{ctx.region}.region.nc").rename(ctx.static)
@@ -328,7 +325,9 @@ def integrate(ctx, resume=False):
             "limited_area": {"config_apply_lbcs": logical(bool(ctx.region))},
             "restart": {"config_do_restart": logical(resume)},
             "physics": {"config_physics_suite": "'mesoscale_reference'", "config_pbl_interval": "'none'",
-                        "config_lsm_scheme": fstr(lsm), "config_sst_update": logical(bool(ctx.region))},
+                        "config_lsm_scheme": fstr(lsm), "config_sst_update": logical(bool(ctx.region)),
+                        "config_radtsw_interval": fstr(ctx.radiation_interval),
+                        "config_radtlw_interval": fstr(ctx.radiation_interval)},
         }
         if variant == "colm":
             source = ctx.root / "land/colm.nml"
@@ -343,9 +342,9 @@ def integrate(ctx, resume=False):
                        "filename_interval": "input_interval"},
             "surface": {"filename_template": "sfc_update.nc", "input_interval": "1_00:00:00" if ctx.region else "none",
                         "filename_interval": "none"},
-            "diagnostics": {"output_interval": "01:00:00" if ctx.region else "00:10:00"},
-            "restart": {"filename_template": RESTART, "output_interval": "06:00:00" if ctx.region else "00:10:00"},
-            "output": {"output_interval": "06:00:00" if ctx.region else "00:30:00"},
+            "diagnostics": {"output_interval": ctx.diagnostics_interval},
+            "restart": {"filename_template": RESTART, "output_interval": ctx.restart_interval},
+            "output": {"output_interval": ctx.history_interval},
         }, template=require(templates / "streams.atmosphere"))
         for path in templates.glob("stream_list.atmosphere.*"):
             shutil.copyfile(path, directory / path.name)
@@ -387,7 +386,10 @@ def compare(ctx):
                 resumed = ctx.root / "resume" / variant / name
                 if resumed.is_file():
                     with Dataset(resumed) as check:
-                        np.testing.assert_allclose(check[key][-1, :], ds[key][-1, :], rtol=1e-6, atol=1e-6)
+                        np.testing.assert_allclose(
+                            check[key][-1, :], ds[key][-1, :], rtol=1e-6, atol=1e-6,
+                            err_msg=f"{variant} {key} differs between the resumed and continuous runs",
+                        )
     output = ctx.root / "comparison.csv"
     output.write_text("\n".join(lines) + "\n")
     print(output)
@@ -401,7 +403,13 @@ def main():
     parser.add_argument("case", choices=CASES)
     parser.add_argument("step", choices=actions)
     ctx = parser.parse_args()
-    ctx.parent, ctx.region, ctx.driver, ctx.year, ctx.length, ctx.dt, ctx.ranks, ctx.land_ranks = CASES[ctx.case]
+    profile = SOURCE / "examples" / "cases" / ctx.case / "case.json"
+    vars(ctx).update(json.loads(profile.read_text()))
+    ctx.start = datetime.fromisoformat(ctx.start)
+    ctx.stop = datetime.fromisoformat(ctx.stop)
+    ctx.checkpoint = datetime.fromisoformat(ctx.checkpoint)
+    if not ctx.start < ctx.checkpoint < ctx.stop:
+        parser.error("The checkpoint must lie between the case start and stop times")
     ctx.ranks = int(os.environ.get("MPAS_RANKS", ctx.ranks))
     ctx.land_ranks = int(os.environ.get("COLM_RANKS", ctx.land_ranks))
     ctx.land_name = os.environ.get("COLM_CASE_NAME", ctx.case)
@@ -418,9 +426,6 @@ def main():
     ctx.raster = ctx.root / "mesh/colm.mesh.nc"
     ctx.partition = ctx.root / f"mesh/mesh.graph.info.part.{ctx.ranks}"
     ctx.initial = ctx.root / "case7/mpas.init.nc"
-    ctx.start = datetime(2001, 1, 1) if ctx.region else datetime(2010, 10, 23)
-    ctx.stop = ctx.start + (timedelta(hours=12) if ctx.region else timedelta(minutes=30))
-    ctx.checkpoint = ctx.start + (timedelta(hours=6) if ctx.region else timedelta(minutes=10))
     os.environ.setdefault("OMP_NUM_THREADS", "1")
     actions[ctx.step](ctx)
 

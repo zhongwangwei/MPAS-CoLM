@@ -1,0 +1,17 @@
+{
+  "parent": "x1.2562",
+  "region": null,
+  "driver": "CFSR",
+  "year": 2010,
+  "length": 480000,
+  "dt": 600,
+  "ranks": 4,
+  "land_ranks": 9,
+  "start": "2010-10-23T00:00:00",
+  "checkpoint": "2010-10-23T00:10:00",
+  "stop": "2010-10-23T00:30:00",
+  "radiation_interval": "00:10:00",
+  "diagnostics_interval": "00:10:00",
+  "restart_interval": "00:10:00",
+  "history_interval": "00:30:00"
+}

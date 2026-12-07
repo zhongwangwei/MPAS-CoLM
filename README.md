@@ -9,9 +9,9 @@ MPAS 提供逐时间步的近地层气象、降水和辐射。CoLM 在陆面斑�
 每个算例都有独立的 `download.sh` 和 `run.sh`。下载默认保存到该算例的 `data/`。 [算例入口](examples/cases/README.md)
 
 - [中文用户手册](docs/user-guide.zh-CN.md)覆盖依赖安装、资料下载、网格制备、初始场和边界场、双方案运行、重启、输出检查及常见问题。
-- [中国区域实操](docs/examples/china120.zh-CN.md)从网格和 ERA5 输入开始，完成 12 小时配对积分和续跑，并给出 tms17l 上的十年试验命令。
-- [美国本土区域实操](docs/examples/conus120.zh-CN.md)使用 120 公里 CONUS 网格，给出数据下载、初值、侧边界、陆面制备和双方案运行命令。
-- [全球实操](docs/examples/global480.zh-CN.md)使用 480 公里全球静态网格和 UCAR CFSR 样例起报，给出 30 分钟双方案短跑和续跑命令。
+- [中国区域实操](examples/cases/china120/README.md)从网格和 ERA5 输入开始，完成 12 小时配对积分和续跑，并给出 tms17l 上的十年试验命令。
+- [美国本土区域实操](examples/cases/conus120/README.md)使用 120 公里 CONUS 网格，给出数据下载、初值、侧边界、陆面制备和双方案运行命令。
+- [全球实操](examples/cases/global480/README.md)使用 480 公里全球静态网格和 UCAR CFSR 样例起报，给出 30 分钟双方案短跑和续跑命令。
 
 ## 构建和运行
 
@@ -24,6 +24,109 @@ make -C colm mksrfdata.x mkinidata.x FF='mpif90 -fopenmp' CC=mpicc
 ```
 
 编译会生成大气初值程序 `init_atmosphere_model`、双方案大气程序 `atmosphere_model`，以及 `colm/run/` 下的两个 CoLM 预处理程序。初次配置依赖、保留缺省模板和重新构建的方法见[安装与编译](docs/user-guide.zh-CN.md#安装与编译)。
+
+## 下载和制备数据
+
+### 1. 下载网格和气象资料
+
+先完成上面的编译并设置 `MPAS_WORK`。在仓库根目录，按所做算例执行下面对应的命令。
+
+```bash
+bash examples/cases/china120/download.sh
+bash examples/cases/conus120/download.sh
+bash examples/cases/global480/download.sh
+```
+
+| 输入 | 下载内容 | 算例内的默认位置 |
+|---|---|---|
+| MPAS 静态网格 | 区域使用 UCAR 的 120 公里 `x1.40962` 父网格，全球使用 480 公里 `x1.2562`。各归档包含静态 NetCDF 和同网格的 `graph.info`。 | `data/` 下的 `*.static.nc`、`*.graph.info` 和原始归档 |
+| 区域 ERA5 | NCAR GDEX 气压层和单层 NetCDF。案例请求 2001-01-01 的 00、06、12 UTC，并准备 1 月 1 日、2 日 00 UTC 海表资料。 | `data/era5-pilot/raw/`，转换后在 `data/era5-pilot/wps/` |
+| 全球 CFSR | UCAR 的 2010-10-23 00 UTC 单时次样例，解压后已是 WPS 中间格式。 | `data/CFSR:2010-10-23_00` |
+
+算例根目录默认为 `$MPAS_WORK/cases/<case>`。如已设置 `MPAS_CASES`，则为 `$MPAS_CASES/<case>`。中国和美国可以通过 `export MPAS_DATA=/实际路径` 共用一套公开 ERA5 和父网格。公共 ERA5 短跑需 28 个归档文件，原始资料约 22.6 GB。下载器可续传，并已将大气和海表分别转换为 `ERA5:` 和 `ERA5_SST:` 文件。气压层包括 37 层的温度、风、比湿和位势。单层及静态场包括地表和海平面气压、近地气象、地表位势、陆海掩膜、积雪、四层土温和土壤水分，以及海温和海冰。 [UCAR 网格下载](https://www2.mmm.ucar.edu/projects/mpas/site/downloads/meshes.html) · [NCAR ERA5 档案](https://gdex.ucar.edu/datasets/d633000/) · [UCAR CFSR 样例](https://www2.mmm.ucar.edu/projects/mpas/site/downloads/real_data.html) · [完整下载清单](examples/fetch_inputs.py)
+
+在 `tms17l` 上可复用实际试跑的 ARCO 区域资料。中国子域为 5–71°N、53–154°E，美国子域为 8–68°N、150–45°W。以下环境变量任选一套。随后执行相应 case 的制备命令。
+
+```bash
+export ARCHIVE=/tera11/zhwei/mpas-colm-work
+export MPAS_DATA="$ARCHIVE/data/china120-grid"
+# 中国
+export MPAS_MET="$ARCHIVE/run/china10y/atmos_input/intermediate"
+export MPAS_SST="$MPAS_MET"
+# 美国本土使用下列路径替换上面的 MPAS_MET 与 MPAS_SST
+# export MPAS_MET="$ARCHIVE/run/conus120-pilot.Rc31iH/cases/conus120/data/wps"
+# export MPAS_SST="$MPAS_MET"
+```
+
+在 tms17l 重新提取中国短跑的 ARCO 输入，可在新目录复制原提取脚本和依赖，然后转换四个时次。美国本土的对应提取脚本位于其实际算例的 `data/raw/fetch_conus.py`。
+
+```bash
+arco="$MPAS_WORK/data/arco-china"
+mkdir -p "$arco"/{raw,wps}
+cp "$ARCHIVE/data/era5-china"/{fetch_era5_pilot.py,blosc_range.py} "$arco/raw/"
+(cd "$arco/raw" && python3 fetch_era5_pilot.py)
+writer="$ARCHIVE/run/china10y/atmos_input/era5_to_wps.py"
+python3 "$writer" "$arco/raw/era5-2001010100.nc" "$arco/wps" --initial
+for h in 06 12; do
+    python3 "$writer" "$arco/raw/era5-20010101$h.nc" "$arco/wps"
+done
+python3 "$writer" "$arco/raw/era5-2001010200.nc" "$arco/wps" --surface-only
+export MPAS_MET="$arco/wps" MPAS_SST="$arco/wps"
+```
+
+裸 MPAS 网格需要先下载 WPS 地理资料，将 `config_geog_data_path` 指向解压目录，用一个进程在 case 7 启用 `config_static_interp` 和 `config_native_gwd_static`，关闭大气垂直网格和天气场插值，制作 `mesh.static.nc`。多日或多年 CFSR 试验从 GDEX `d093000` 取六小时气压层 `pgbh06`、地面 `flxf06` 和海表场，2011 年起的对应档案为 CFSv2 `d094000`。在 WPS 转换目录链接匹配的 `Vtable` 和 GRIB 文件，将 `interval_seconds` 设为 21600、`out_format` 设为 `WPS`，执行 `ungrib.exe`。按有效时刻准备 `CFSR:`，每日海表用独立前缀。 [ERA5 下载与转换](docs/user-guide.zh-CN.md#era5-下载和转换) · [MPAS 静态场](docs/user-guide.zh-CN.md#用裸网格制备-mpas-静态场) · [CFSR 连续试验资料](docs/user-guide.zh-CN.md#cfsr-连续试验资料)
+
+### 2. 准备 CoLM 原始地表资料
+
+在线 CoLM 需要匹配版本的土地覆盖、LAI/SAI、植被高度、土壤、湖深和地形资料，以及运行辅助表。案例使用的目录配置为 `colm2024.nml` 和 `ERA5.nml`。前者给出原始地表资料的产品与文件名，后者在 CoLM 初始化时读入。在线逐时间步强迫由 MPAS 提供。
+
+```bash
+# tms17l 上已有的归档
+export COLM_RAW=/shr03/CoLMrawdata
+export COLM_RUNTIME=/shr03/CoLMruntime
+export COLM_CATALOG=/tera11/zhwei/mpas-colm-work/data
+test -d "$COLM_RAW" && test -d "$COLM_RUNTIME"
+test -s "$COLM_CATALOG/colm2024.nml" && test -s "$COLM_CATALOG/ERA5.nml"
+```
+
+其他机器应将匹配版本的高分辨率资料按原目录布局解压到自己的 `COLM_RAW`，将运行表放在 `COLM_RUNTIME`，再从 CoLM-Desktop 的 `vendor/CoLM202X/run/rawdata/` 与 `run/forcing/` 复制对应的两份配置文件。中国与美国短跑用 2001 年土地覆盖和月 LAI，全球 CFSR 样例用 2010 年资料。固定季节循环需一年的 12 个月场，逐年变化的试验要备齐各模拟年份。 [原始资料、运行表和目录配置](docs/user-guide.zh-CN.md#colm-原始资料和目录)
+
+### 3. 制作可供模式读取的文件
+
+下面选择中国算例。用 `conus120` 或 `global480` 可运行同一套分步命令。
+
+```bash
+case_name=china120
+case_scripts="examples/cases/$case_name"
+case_dir="${MPAS_CASES:-$MPAS_WORK/cases}/$case_name"
+bash "$case_scripts/run.sh" mesh
+bash "$case_scripts/run.sh" atmos-input
+bash "$case_scripts/run.sh" land-surface
+bash "$case_scripts/run.sh" land-init
+```
+
+首次在空目录开始时，也可以用 `bash "$case_scripts/run.sh" all`，按相同顺序完成下载、制备、两组积分、续跑和对比。每个算例目录内的 `README.md`、`case.json`，以及区域的 `domain.pts`，记录本例实际步骤与设置。
+
+| 制备步骤 | 输入和处理 | 产物 |
+|---|---|---|
+| `mesh` | 以父静态网格裁剪区域、按积分进程数分区，并生成 CoLM 像元到 MPAS 格点的映射。全球直接栅格化。 | `mesh/mesh.static.nc`、`mesh/mesh.graph.info.part.N`、`mesh/colm.mesh.nc` |
+| `atmos-input` 的 case 7 | 用静态网格和起报时刻 WPS 文件生成垂直网格并插值气象、海表和 Noah-MP 初始土壤。 | `case7/mpas.init.nc` |
+| 区域 case 9 | 用 case 7 的初值网格和逐六小时大气 WPS 场制作初始时刻到结束时刻的边界。 | `case9/lbc.*.nc` |
+| 区域 case 8 | 用静态网格和逐日海表 WPS 场插值海温、海冰。 | `case8/sfc_update.nc` |
+| `land-surface` | `mksrfdata.x` 按陆面像元与地表原始资料聚合斑块和参数。 | `land/colm.nml`、`land/<CoLM case>/landdata/` |
+| `land-init` | `mkinidata.x` 根据同一地表参数和 UTC 起报时间生成 CoLM 初始状态。 | `land/<CoLM case>/restart/const/`、`restart/YYYY-DDD-SSSSS/` |
+
+```bash
+ncdump -v xtime "$case_dir/case7/mpas.init.nc" | tail -8
+# 区域算例还要检查全部侧边界和逐日海表记录
+ls -lh "$case_dir/case9"/lbc.*.nc
+ncdump -v xtime "$case_dir/case8/sfc_update.nc" | tail -8
+ls -ld "$case_dir/land/china120"/{landdata,restart/const,restart/2001-001-00000}
+```
+
+全球 CFSR 的 30 分钟短跑只做 case 7，海温海冰沿用初值。区域案例需要同时提供三类 MPAS 输入。Noah-MP 用 MPAS 初值内的陆面状态，CoLM 另读自己的地表参数和冷启动状态。保存各步骤生成的 namelist、streams 和日志，便于记录所用源数据、时间和网格。 [大气制备](docs/user-guide.zh-CN.md#制备网格和大气输入) · [CoLM 陆面制备](docs/user-guide.zh-CN.md#生成-colm-网格和陆面初值)
+
+## 选择陆面方案并积分
 
 完成大气输入和 CoLM 陆面预处理后，在算例目录的 `namelist.atmosphere` 中设置：
 

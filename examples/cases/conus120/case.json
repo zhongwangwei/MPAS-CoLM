@@ -1,0 +1,17 @@
+{
+  "parent": "x1.40962",
+  "region": "conus",
+  "driver": "ERA5",
+  "year": 2001,
+  "length": 120000,
+  "dt": 300,
+  "ranks": 16,
+  "land_ranks": 33,
+  "start": "2001-01-01T00:00:00",
+  "checkpoint": "2001-01-01T06:00:00",
+  "stop": "2001-01-01T12:00:00",
+  "radiation_interval": "00:30:00",
+  "diagnostics_interval": "01:00:00",
+  "restart_interval": "06:00:00",
+  "history_interval": "06:00:00"
+}

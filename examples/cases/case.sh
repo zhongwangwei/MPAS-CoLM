@@ -3,7 +3,7 @@ set -euo pipefail
 
 examples=$(cd -- "$(dirname -- "$0")/.." && pwd)
 if [[ $# -lt 2 ]]; then
-    printf 'Usage: run.sh {mesh|atmos-input|land-surface|land-init|run|resume|compare}\n' >&2
+    printf 'Usage: run.sh {all|mesh|atmos-input|land-surface|land-init|run|resume|compare}\n' >&2
     exit 2
 fi
 case_name=$1
@@ -19,16 +19,34 @@ case "$case_name" in
     *) printf 'Unknown case: %s\n' "$case_name" >&2; exit 2 ;;
 esac
 
-if [[ "$action" == download ]]; then
+download_inputs() {
     if [[ "$data_source" == regional-era5 ]]; then
         export ERA5_TO_INT="${ERA5_TO_INT:-$MPAS_WORK/tools/era5_to_int}"
+        export MPAS_LIMITED_AREA="${MPAS_LIMITED_AREA:-$MPAS_WORK/tools/MPAS-Limited-Area}"
         if [[ ! -d "$ERA5_TO_INT" ]]; then
             mkdir -p "$(dirname "$ERA5_TO_INT")"
             git clone https://github.com/NCAR/era5_to_int.git "$ERA5_TO_INT"
         fi
+        if [[ ! -d "$MPAS_LIMITED_AREA" ]]; then
+            mkdir -p "$(dirname "$MPAS_LIMITED_AREA")"
+            git clone https://github.com/MPAS-Dev/MPAS-Limited-Area.git "$MPAS_LIMITED_AREA"
+        fi
     fi
     printf 'Case data directory: %s\n' "$MPAS_DATA"
-    exec python3 "$examples/fetch_inputs.py" "$data_source" "$@"
-fi
+    python3 "$examples/fetch_inputs.py" "$data_source" "$@"
+}
 
-exec python3 "$examples/run_case.py" "$case_name" "$action" "$@"
+case "$action" in
+    download) download_inputs "$@" ;;
+    all)
+        if [[ $# != 0 ]]; then
+            printf 'Usage: run.sh all\n' >&2
+            exit 2
+        fi
+        download_inputs
+        for step in mesh atmos-input land-surface land-init run resume compare; do
+            python3 "$examples/run_case.py" "$case_name" "$step"
+        done
+        ;;
+    *) exec python3 "$examples/run_case.py" "$case_name" "$action" "$@" ;;
+esac
