@@ -9,7 +9,8 @@ MPAS 提供逐时间步的近地层气象、降水和辐射。CoLM 在陆面斑�
 每个算例都有独立的 `download.sh` 和 `run.sh`。下载默认保存到该算例的 `data/`。 [算例入口](examples/cases/README.md)
 
 - [中文用户手册](docs/user-guide.zh-CN.md)覆盖依赖安装、资料下载、网格制备、初始场和边界场、双方案运行、重启、输出检查及常见问题。
-- [中国区域实操](examples/cases/china120/README.md)从网格和 ERA5 输入开始，完成 12 小时配对积分和续跑，并给出 tms17l 上的十年试验命令。
+- [中国区域实操](examples/cases/china120/README.md)从网格和 ERA5 输入开始，完成 12 小时配对积分和续跑。
+- [中国十年独立算例](examples/cases/china10y/README.md)从公共 ARCO 下载开始，逐月制备输入，连续积分 2001–2010 年并逐月对照。
 - [美国本土区域实操](examples/cases/conus120/README.md)使用 120 公里 CONUS 网格，给出数据下载、初值、侧边界、陆面制备和双方案运行命令。
 - [全球实操](examples/cases/global480/README.md)使用 480 公里全球静态网格和 UCAR CFSR 样例起报，给出 30 分钟双方案短跑和续跑命令。
 
@@ -45,34 +46,32 @@ bash examples/cases/global480/download.sh
 
 算例根目录默认为 `$MPAS_WORK/cases/<case>`。如已设置 `MPAS_CASES`，则为 `$MPAS_CASES/<case>`。中国和美国可以通过 `export MPAS_DATA=/实际路径` 共用一套公开 ERA5 和父网格。公共 ERA5 短跑需 28 个归档文件，原始资料约 22.6 GB。下载器可续传，并已将大气和海表分别转换为 `ERA5:` 和 `ERA5_SST:` 文件。气压层包括 37 层的温度、风、比湿和位势。单层及静态场包括地表和海平面气压、近地气象、地表位势、陆海掩膜、积雪、四层土温和土壤水分，以及海温和海冰。 [UCAR 网格下载](https://www2.mmm.ucar.edu/projects/mpas/site/downloads/meshes.html) · [NCAR ERA5 档案](https://gdex.ucar.edu/datasets/d633000/) · [UCAR CFSR 样例](https://www2.mmm.ucar.edu/projects/mpas/site/downloads/real_data.html) · [完整下载清单](examples/fetch_inputs.py)
 
-在 `tms17l` 上可复用实际试跑的 ARCO 区域资料。中国子域为 5–71°N、53–154°E，美国子域为 8–68°N、150–45°W。以下环境变量任选一套。随后执行相应 case 的制备命令。
+中国 ARCO 路线可直接从公共 Zarr 下载。下面的批处理按日期完成下载和转换，适用于本仓库生成的同一格式 ARCO NetCDF。起报时刻自动补齐冷启动字段。
 
 ```bash
-export ARCHIVE=/tera11/zhwei/mpas-colm-work
-export MPAS_DATA="$ARCHIVE/data/china120-grid"
-# 中国
-export MPAS_MET="$ARCHIVE/run/china10y/atmos_input/intermediate"
-export MPAS_SST="$MPAS_MET"
-# 美国本土使用下列路径替换上面的 MPAS_MET 与 MPAS_SST
-# export MPAS_MET="$ARCHIVE/run/conus120-pilot.Rc31iH/cases/conus120/data/wps"
-# export MPAS_SST="$MPAS_MET"
+arco=examples/cases/china10y/arco
+data="$MPAS_WORK/data/china-arco"
+dates=(--start 2001-01-01T00:00:00 --end 2001-01-02T00:00:00 --initial 2001-01-01T00:00:00)
+python3 "$arco/fetch.py" "${dates[@]}" --output "$data/raw"
+python3 "$arco/to_wps.py" "${dates[@]}" --input "$data/raw" --output "$data/wps"
+ls -lh "$data/wps"
 ```
 
-在 tms17l 重新提取中国短跑的 ARCO 输入，可在新目录复制原提取脚本和依赖，然后转换四个时次。美国本土的对应提取脚本位于其实际算例的 `data/raw/fetch_conus.py`。
+十年试验使用独立 case，脚本按月生成六小时边界和每日海表。下面的命令从空目录下载父网格与 ERA5，制作全部输入，分别运行两组并写出月度对照表。
 
 ```bash
-arco="$MPAS_WORK/data/arco-china"
-mkdir -p "$arco"/{raw,wps}
-cp "$ARCHIVE/data/era5-china"/{fetch_era5_pilot.py,blosc_range.py} "$arco/raw/"
-(cd "$arco/raw" && python3 fetch_era5_pilot.py)
-writer="$ARCHIVE/run/china10y/atmos_input/era5_to_wps.py"
-python3 "$writer" "$arco/raw/era5-2001010100.nc" "$arco/wps" --initial
-for h in 06 12; do
-    python3 "$writer" "$arco/raw/era5-20010101$h.nc" "$arco/wps"
-done
-python3 "$writer" "$arco/raw/era5-2001010200.nc" "$arco/wps" --surface-only
-export MPAS_MET="$arco/wps" MPAS_SST="$arco/wps"
+example=examples/cases/china10y
+bash "$example/run.sh" mesh
+bash "$example/download.sh" 2001-01
+bash "$example/run.sh" atmos-input 2001-01
+bash "$example/run.sh" prepare
+bash "$example/run.sh" land-surface
+bash "$example/run.sh" land-init
+bash "$example/run.sh" run
+bash "$example/run.sh" compare
 ```
+
+默认数据位于 `$MPAS_WORK/cases/china10y/data/`，制备后的边界和海表在 `forcing/YYYY-MM/`。完整期为 2001-01-01 00 UTC 至 2011-01-01 00 UTC。终点时刻也会准备。 [十年算例完整流程](examples/cases/china10y/README.md)
 
 裸 MPAS 网格需要先下载 WPS 地理资料，将 `config_geog_data_path` 指向解压目录，用一个进程在 case 7 启用 `config_static_interp` 和 `config_native_gwd_static`，关闭大气垂直网格和天气场插值，制作 `mesh.static.nc`。多日或多年 CFSR 试验从 GDEX `d093000` 取六小时气压层 `pgbh06`、地面 `flxf06` 和海表场，2011 年起的对应档案为 CFSv2 `d094000`。在 WPS 转换目录链接匹配的 `Vtable` 和 GRIB 文件，将 `interval_seconds` 设为 21600、`out_format` 设为 `WPS`，执行 `ungrib.exe`。按有效时刻准备 `CFSR:`，每日海表用独立前缀。 [ERA5 下载与转换](docs/user-guide.zh-CN.md#era5-下载和转换) · [MPAS 静态场](docs/user-guide.zh-CN.md#用裸网格制备-mpas-静态场) · [CFSR 连续试验资料](docs/user-guide.zh-CN.md#cfsr-连续试验资料)
 
@@ -81,15 +80,19 @@ export MPAS_MET="$arco/wps" MPAS_SST="$arco/wps"
 在线 CoLM 需要匹配版本的土地覆盖、LAI/SAI、植被高度、土壤、湖深和地形资料，以及运行辅助表。案例使用的目录配置为 `colm2024.nml` 和 `ERA5.nml`。前者给出原始地表资料的产品与文件名，后者在 CoLM 初始化时读入。在线逐时间步强迫由 MPAS 提供。
 
 ```bash
-# tms17l 上已有的归档
+# tms17l 上的 CoLM 原始资料
 export COLM_RAW=/shr03/CoLMrawdata
 export COLM_RUNTIME=/shr03/CoLMruntime
-export COLM_CATALOG=/tera11/zhwei/mpas-colm-work/data
+export COLM_CATALOG="$MPAS_WORK/data/colm-catalog"
+mkdir -p "$COLM_CATALOG"
+catalog_source=https://raw.githubusercontent.com/zhongwangwei/CoLM-Desktop/4713abfc04cc17691e3a6777baf33d0fba85f97e/vendor/CoLM202X/run
+curl -fL --retry 3 "$catalog_source/rawdata/colm2024.nml" -o "$COLM_CATALOG/colm2024.nml"
+curl -fL --retry 3 "$catalog_source/forcing/ERA5.nml" -o "$COLM_CATALOG/ERA5.nml"
 test -d "$COLM_RAW" && test -d "$COLM_RUNTIME"
 test -s "$COLM_CATALOG/colm2024.nml" && test -s "$COLM_CATALOG/ERA5.nml"
 ```
 
-其他机器应将匹配版本的高分辨率资料按原目录布局解压到自己的 `COLM_RAW`，将运行表放在 `COLM_RUNTIME`，再从 CoLM-Desktop 的 `vendor/CoLM202X/run/rawdata/` 与 `run/forcing/` 复制对应的两份配置文件。中国与美国短跑用 2001 年土地覆盖和月 LAI，全球 CFSR 样例用 2010 年资料。固定季节循环需一年的 12 个月场，逐年变化的试验要备齐各模拟年份。 [原始资料、运行表和目录配置](docs/user-guide.zh-CN.md#colm-原始资料和目录)
+其他机器可以下载同一份目录配置，将匹配版本的高分辨率资料按原目录布局解压到自己的 `COLM_RAW`，将运行表放在 `COLM_RUNTIME`。中国与美国短跑用 2001 年土地覆盖和月 LAI，全球 CFSR 样例用 2010 年资料。固定季节循环需一年的 12 个月场，逐年变化的试验要备齐各模拟年份。 [原始资料、运行表和目录配置](docs/user-guide.zh-CN.md#colm-原始资料和目录)
 
 ### 3. 制作可供模式读取的文件
 

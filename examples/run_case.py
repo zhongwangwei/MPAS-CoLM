@@ -149,7 +149,10 @@ def make_mesh(ctx):
         points = SOURCE / "examples" / "cases" / ctx.case / "domain.pts"
         tool = path_env("MPAS_LIMITED_AREA", ctx.work / "tools/MPAS-Limited-Area") / "create_region"
         execute([sys.executable, require(tool), points, parent], directory, "create_region.log")
-        (directory / f"{ctx.region}.region.nc").rename(ctx.static)
+        regional_mesh = directory / f"{ctx.region}.region.nc"
+        if not regional_mesh.is_file():
+            regional_mesh = directory / f"{ctx.region}.static.nc"
+        require(regional_mesh).rename(ctx.static)
         (directory / f"{ctx.region}.graph.info").rename(directory / "mesh.graph.info")
     else:
         link(parent, ctx.static)
@@ -178,54 +181,68 @@ def make_atmos(ctx):
             require(sst / f"ERA5_SST:{date:%Y-%m-%d_%H}")
 
     for number, end in ((7, ctx.start), (9, ctx.stop), (8, surface_end)) if ctx.region else ((7, ctx.start),):
-        directory = ctx.root / f"case{number}"
-        directory.mkdir()
-        link(ctx.initial if number == 9 else ctx.static, directory / "input.nc")
-        if number == 7:
-            link(met / first, directory / first)
-        if number == 9:
-            for date in run_times(ctx.start, end, timedelta(hours=6)):
-                name = f"{ctx.driver}:{date:%Y-%m-%d_%H}"
-                link(met / name, directory / name)
-        if number == 8:
-            for date in run_times(ctx.start, end, timedelta(days=1)):
-                name = f"ERA5_SST:{date:%Y-%m-%d_%H}"
-                link(sst / name, directory / name)
-        config = {
-            "nhyd_model": {"config_init_case": number, "config_start_time": fstr(ctx.start.strftime(STAMP)),
-                           "config_stop_time": fstr(end.strftime(STAMP)), "config_theta_adv_order": 3,
-                           "config_coef_3rd_order": 0.25},
-            "dimensions": {"config_nvertlevels": 55, "config_nsoillevels": 4, "config_nfglevels": 38,
-                           "config_nfgsoillevels": 4},
-            "data_sources": {"config_met_prefix": fstr(ctx.driver), "config_sfc_prefix": "'ERA5_SST'",
-                             "config_fg_interval": 21600 if number == 9 else 86400,
-                             "config_use_spechumd": logical(ctx.driver == "ERA5")},
-            "vertical_grid": {"config_ztop": 30000.0, "config_nsmterrain": 1, "config_smooth_surfaces": ".true.",
-                              "config_dzmin": 0.3, "config_nsm": 30, "config_tc_vertical_grid": ".true.",
-                              "config_blend_bdy_terrain": logical(number == 7 and ctx.region)},
-            "interpolation_control": {"config_extrap_airtemp": "'linear'"},
-            "preproc_stages": {"config_static_interp": ".false.", "config_native_gwd_static": ".false.",
-                               "config_vertical_grid": logical(number == 7), "config_met_interp": logical(number == 7),
-                               "config_input_sst": logical(number == 8), "config_frac_seaice": ".true."},
-        }
-        (directory / "namelist.init_atmosphere").write_text(namelist(config))
-        write_streams(directory, "init_atmosphere", {
-            "input": {"type": "input", "filename_template": "input.nc", "input_interval": "initial_only"},
-            "output": {"type": "output", "filename_template": "mpas.init.nc" if number == 7 else "inactive.nc",
-                       "packages": "initial_conds", "output_interval": "initial_only"},
-            "lbc": {"type": "output", "filename_template": LBC, "filename_interval": "output_interval",
-                    "packages": "lbcs", "output_interval": "06:00:00"},
-            "surface": {"type": "output", "filename_template": "sfc_update.nc", "filename_interval": "none",
-                        "packages": "sfc_update", "output_interval": "86400"},
-        })
-        mpi(path_env("MPAS_INIT_EXE", ctx.bin / "init_atmosphere_model"), 1, directory, "stdout.log")
+        run_atmos_stage(ctx, ctx.root / f"case{number}", number, ctx.start, end, met, sst)
     for path in atmos_files(ctx):
         require(path)
 
 
+def run_atmos_stage(ctx, directory, number, start, end, met, sst, *, ranks=1, daily=False):
+    directory.mkdir()
+    first = f"{ctx.driver}:{start:%Y-%m-%d_%H}"
+    link(ctx.initial if number == 9 else ctx.static, directory / "input.nc")
+    if number == 7:
+        link(met / first, directory / first)
+    if number == 9:
+        for date in run_times(start, end, timedelta(hours=6)):
+            name = f"{ctx.driver}:{date:%Y-%m-%d_%H}"
+            link(met / name, directory / name)
+    if number == 8:
+        for date in run_times(start, end, timedelta(days=1)):
+            name = f"ERA5_SST:{date:%Y-%m-%d_%H}"
+            link(sst / name, directory / name)
+    config = {
+        "nhyd_model": {"config_init_case": number, "config_start_time": fstr(start.strftime(STAMP)),
+                       "config_stop_time": fstr(end.strftime(STAMP)), "config_theta_adv_order": 3,
+                       "config_coef_3rd_order": 0.25},
+        "dimensions": {"config_nvertlevels": 55, "config_nsoillevels": 4, "config_nfglevels": 38,
+                       "config_nfgsoillevels": 4},
+        "data_sources": {"config_met_prefix": fstr(ctx.driver), "config_sfc_prefix": "'ERA5_SST'",
+                         "config_fg_interval": 21600 if number == 9 else 86400,
+                         "config_use_spechumd": logical(ctx.driver == "ERA5")},
+        "vertical_grid": {"config_ztop": 30000.0, "config_nsmterrain": 1, "config_smooth_surfaces": ".true.",
+                          "config_dzmin": 0.3, "config_nsm": 30, "config_tc_vertical_grid": ".true.",
+                          "config_blend_bdy_terrain": logical(number == 7 and ctx.region)},
+        "interpolation_control": {"config_extrap_airtemp": "'linear'"},
+        "preproc_stages": {"config_static_interp": ".false.", "config_native_gwd_static": ".false.",
+                           "config_vertical_grid": logical(number == 7), "config_met_interp": logical(number == 7),
+                           "config_input_sst": logical(number == 8), "config_frac_seaice": ".true."},
+    }
+    if ranks > 1:
+        link(ctx.partition, directory / ctx.partition.name)
+        config["decomposition"] = {"config_block_decomp_file_prefix": "'mesh.graph.info.part.'"}
+    (directory / "namelist.init_atmosphere").write_text(namelist(config))
+    write_streams(directory, "init_atmosphere", {
+        "input": {"type": "input", "filename_template": "input.nc", "input_interval": "initial_only"},
+        "output": {"type": "output", "filename_template": "mpas.init.nc" if number == 7 else "inactive.nc",
+                   "packages": "initial_conds", "output_interval": "initial_only"},
+        "lbc": {"type": "output", "filename_template": LBC, "filename_interval": "output_interval",
+                "packages": "lbcs", "output_interval": "06:00:00"},
+        "surface": {"type": "output", "filename_template": "sst.$Y-$M-$D.nc" if daily else "sfc_update.nc",
+                    "filename_interval": "output_interval" if daily else "none",
+                    "packages": "sfc_update", "output_interval": "86400"},
+    })
+    mpi(path_env("MPAS_INIT_EXE", ctx.bin / "init_atmosphere_model"), ranks, directory, "stdout.log")
+
+
 def atmos_files(ctx):
     yield ctx.initial
-    if ctx.region:
+    if getattr(ctx, "monthly_forcing", False):
+        for time in run_times(ctx.start, ctx.stop, timedelta(hours=6)):
+            month = ctx.root / "forcing" / time.strftime("%Y-%m")
+            yield month / "case9" / ("lbc." + time.strftime(FILE_STAMP) + ".nc")
+            if time.hour == 0:
+                yield month / "case8" / f"sst.{time:%Y-%m-%d}.nc"
+    elif ctx.region:
         yield ctx.root / "case8/sfc_update.nc"
         for time in run_times(ctx.start, ctx.stop, timedelta(hours=6)):
             yield ctx.root / "case9" / ("lbc." + time.strftime(FILE_STAMP) + ".nc")
@@ -301,19 +318,21 @@ def coupled_restart(ctx, directory):
     return namelist({"nl_colm": {"DEF_dir_output": fstr(output)}}, require(source / "colm.nml").read_text())
 
 
-def integrate(ctx, resume=False):
+def integrate(ctx, resume=False, *, variants=tuple(SCHEMES), in_place=False):
     templates = path_env("MPAS_TEMPLATES", ctx.bin / "atmosphere-defaults")
     tables = path_env("MPAS_TABLES", SOURCE)
     physics_files = sorted({p for pattern in ("*TBL", "*DATA*") for p in tables.glob(pattern)})
     if not physics_files:
         raise FileNotFoundError(f"No MPAS physics tables in {tables}")
     start = ctx.checkpoint if resume else ctx.start
-    for variant, lsm in SCHEMES.items():
-        directory = ctx.root / ("resume" if resume else "run") / variant
-        directory.mkdir(parents=True)
-        for path in (*atmos_files(ctx), *physics_files, ctx.partition):
-            link(path, directory / path.name)
-        if resume:
+    for variant in variants:
+        lsm = SCHEMES[variant]
+        directory = ctx.root / ("resume" if resume and not in_place else "run") / variant
+        if not in_place:
+            directory.mkdir(parents=True)
+            for path in (*atmos_files(ctx), *physics_files, ctx.partition):
+                link(path, directory / path.name)
+        if resume and not in_place:
             name = "restart." + start.strftime(FILE_STAMP) + ".nc"
             link(ctx.root / "run" / variant / name, directory / name)
         options = {
@@ -329,9 +348,12 @@ def integrate(ctx, resume=False):
                         "config_radtsw_interval": fstr(ctx.radiation_interval),
                         "config_radtlw_interval": fstr(ctx.radiation_interval)},
         }
+        daily_surface = getattr(ctx, "monthly_forcing", False)
+        if daily_surface:
+            options["physics"]["config_bucket_update"] = "'none'"
         if variant == "colm":
             source = ctx.root / "land/colm.nml"
-            if resume:
+            if resume and not in_place:
                 source = directory / "colm.nml"
                 source.write_text(coupled_restart(ctx, directory))
             options["physics"]["config_colm_namelist"] = fstr(require(source))
@@ -340,8 +362,9 @@ def integrate(ctx, resume=False):
             "input": {"filename_template": "mpas.init.nc"},
             "lbc_in": {"filename_template": LBC, "input_interval": "06:00:00" if ctx.region else "none",
                        "filename_interval": "input_interval"},
-            "surface": {"filename_template": "sfc_update.nc", "input_interval": "1_00:00:00" if ctx.region else "none",
-                        "filename_interval": "none"},
+            "surface": {"filename_template": "sst.$Y-$M-$D.nc" if daily_surface else "sfc_update.nc",
+                        "input_interval": "1_00:00:00" if ctx.region else "none",
+                        "filename_interval": "input_interval" if daily_surface else "none"},
             "diagnostics": {"output_interval": ctx.diagnostics_interval},
             "restart": {"filename_template": RESTART, "output_interval": ctx.restart_interval},
             "output": {"output_interval": ctx.history_interval},
@@ -402,14 +425,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("case", choices=CASES)
     parser.add_argument("step", choices=actions)
-    ctx = parser.parse_args()
-    profile = SOURCE / "examples" / "cases" / ctx.case / "case.json"
-    vars(ctx).update(json.loads(profile.read_text()))
+    args = parser.parse_args()
+    ctx = case_context(parser, args.case)
+    if not ctx.start < ctx.checkpoint < ctx.stop:
+        parser.error("The checkpoint must lie between the case start and stop times")
+    actions[args.step](ctx)
+
+
+def case_context(parser, case, *, case_data=False):
+    profile = SOURCE / "examples" / "cases" / case / "case.json"
+    ctx = argparse.Namespace(case=case, **json.loads(profile.read_text()))
     ctx.start = datetime.fromisoformat(ctx.start)
     ctx.stop = datetime.fromisoformat(ctx.stop)
     ctx.checkpoint = datetime.fromisoformat(ctx.checkpoint)
-    if not ctx.start < ctx.checkpoint < ctx.stop:
-        parser.error("The checkpoint must lie between the case start and stop times")
     ctx.ranks = int(os.environ.get("MPAS_RANKS", ctx.ranks))
     ctx.land_ranks = int(os.environ.get("COLM_RANKS", ctx.land_ranks))
     ctx.land_name = os.environ.get("COLM_CASE_NAME", ctx.case)
@@ -418,16 +446,16 @@ def main():
     if ctx.ranks < 3 or ctx.land_ranks < 3:
         parser.error("Grouped CoLM requires at least three MPI processes")
     ctx.work = path_env("MPAS_WORK")
-    ctx.data = path_env("MPAS_DATA", ctx.work / "data/examples")
     ctx.bin = path_env("BIN", ctx.work / "bin")
     ctx.root = path_env("MPAS_CASES", ctx.work / "cases") / ctx.case
+    ctx.data = path_env("MPAS_DATA", ctx.root / "data" if case_data else ctx.work / "data/examples")
     ctx.root.mkdir(parents=True, exist_ok=True)
     ctx.static = ctx.root / "mesh/mesh.static.nc"
     ctx.raster = ctx.root / "mesh/colm.mesh.nc"
     ctx.partition = ctx.root / f"mesh/mesh.graph.info.part.{ctx.ranks}"
     ctx.initial = ctx.root / "case7/mpas.init.nc"
     os.environ.setdefault("OMP_NUM_THREADS", "1")
-    actions[ctx.step](ctx)
+    return ctx
 
 
 if __name__ == "__main__":

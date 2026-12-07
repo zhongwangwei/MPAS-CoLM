@@ -44,7 +44,7 @@ source "$MPAS_WORK/venv/bin/activate"
 python -m pip install numpy scipy netCDF4
 ```
 
-`NETCDF`、`NETCDFF` 和 `PNETCDF` 填安装前缀，包含 `include/` 与库目录。若运行时找不到共享库，用集群的环境模块或相应库目录设置 `LD_LIBRARY_PATH`。在 `tms17l` 上曾用 `source /opt/netcdf-stack-env.sh` 加载 GNU 工具链。该服务器上的中国试验工作区是 `/tera11/zhwei/mpas-colm-work`，可在下表所列目录找已有的输入和中间文件。
+`NETCDF`、`NETCDFF` 和 `PNETCDF` 填安装前缀，包含 `include/` 与库目录。若运行时找不到共享库，用集群的环境模块或相应库目录设置 `LD_LIBRARY_PATH`。在 `tms17l` 用 `source /opt/netcdf-stack-env.sh` 加载 GNU 工具链。自行安装匹配 MPICH 的 PnetCDF 时，可执行中国十年案例的安装命令。该服务器已有试验的输入和中间文件位于下表所列目录。 [tms17l 从零安装命令](../examples/cases/china10y/README.md#1-建立新目录并安装)
 
 在 tms17l 的 Ubuntu 环境里，如果没有 `gpmetis`，可以把系统包解压到自己的工具目录，无需安装到系统。其他环境可使用管理员提供的 METIS 模块。
 
@@ -239,34 +239,36 @@ converter="$MPAS_WORK/tools/era5_to_int/era5_to_int.py"
 ls -lh met/ERA5:2001-01-* sst/ERA5:2001-01-*
 ```
 
-#### 从 Google ARCO 提取区域资料
+#### 从 Google ARCO 下载和转换
 
-tms17l 的实跑使用了区域 ARCO 数据。先用已有的提取脚本从公共数据提取区域 NetCDF，再调用转换脚本。原试验保留着以下三类文件和路径。
-
-| 区域 | 提取范围和原始 NetCDF | WPS 中间场 |
-|---|---|---|
-| 中国 | 5–71°N、53–154°E，`/tera11/zhwei/mpas-colm-work/data/era5-china/` 内的 `era5-*.nc` | `/tera11/zhwei/mpas-colm-work/run/china10y/atmos_input/intermediate/` |
-| 美国本土 | 8–68°N、150–45°W，`/tera11/zhwei/mpas-colm-work/run/conus120-pilot.Rc31iH/cases/conus120/data/raw/` | 同一算例的 `data/wps/` |
-
-下例重新制作美国区域的公开 ARCO 中间场。重新提取中国时，用 `$archive/data/era5-china/` 中的 `fetch_era5_pilot.py` 代替美国脚本。每次提取使用新目录，保留已有的有效输入。
+仓库带有可以直接访问公共 ARCO Zarr 的批量下载工具和 WPS 转换工具。中国下载框为 5–71°N、53–154°E。使用 Python 3.11 或更新版本以及 NumPy、netCDF4、requests、numcodecs 和系统 Blosc 动态库。
 
 ```bash
-archive=/tera11/zhwei/mpas-colm-work
-conus_raw="$archive/run/conus120-pilot.Rc31iH/cases/conus120/data/raw"
-stage="$MPAS_WORK/data/conus-arco"
-mkdir -p "$stage"/{raw,wps}
-cp "$conus_raw"/{fetch_conus.py,blosc_range.py} "$stage/raw/"
-(cd "$stage/raw" && python3 fetch_conus.py)
-writer="$archive/run/china10y/atmos_input/era5_to_wps.py"
-python3 "$writer" "$stage/raw/era5-2001010100.nc" "$stage/wps" --initial
-for hour in 06 12; do
-    python3 "$writer" "$stage/raw/era5-20010101$hour.nc" "$stage/wps"
-done
-python3 "$writer" "$stage/raw/era5-2001010200.nc" "$stage/wps" --surface-only
+arco=examples/cases/china10y/arco
+stage="$MPAS_WORK/data/china-arco"
+dates=(--start 2001-01-01T00:00:00 --end 2001-01-02T00:00:00 --initial 2001-01-01T00:00:00)
+python3 "$arco/fetch.py" "${dates[@]}" --output "$stage/raw"
+python3 "$arco/to_wps.py" "${dates[@]}" --input "$stage/raw" --output "$stage/wps"
 export MPAS_MET="$stage/wps" MPAS_SST="$stage/wps"
+ncdump -h "$stage/raw/era5-2001010100.nc" | head -30
+ls -lh "$stage/wps"
 ```
 
-可用 `ncdump -h` 和 `ncdump -v time` 检查提取后的 NetCDF。制备大气初边值时使用输出的 WPS 文件。十年中国试验的 ARCO 分月下载、制备和覆盖检查在中国实操手册中有完整命令。 [ARCO 来源](https://github.com/google-research/arco-era5) · [中国十年试验操作](../examples/cases/china120/README.md#6-在-tms17l-扩展到-20012010-年)
+`--start` 和 `--end` 都包含在内。每六小时生成一份大气场，00 UTC 同时生成海表。 `--initial` 指定整个试验的起报时刻，只有该时刻补齐冷启动字段。脚本会校验并复用已有的有效文件。转换器接受此下载脚本所写的 NetCDF 变量和时间坐标，适合批处理不同时段。其他来源的文件需先统一字段、单位和坐标，或使用该来源的转换程序。 [Google ARCO ERA5](https://github.com/google-research/arco-era5)
+
+十年 case 用相同程序自动拆分月份。每月生成本月的六小时边界和逐日海表，2011-01-01 00 UTC 单独补齐终点。以 1 月为例：
+
+```bash
+long=examples/cases/china10y
+bash "$long/run.sh" mesh
+bash "$long/download.sh" 2001-01
+bash "$long/run.sh" atmos-input 2001-01
+bash "$long/run.sh" prepare
+```
+
+`prepare` 会逐月完成其余下载和制备。整个流程也可用 `run.sh all`，随后依次做陆面制备、两组积分和逐月对比。 [从空目录做中国十年试验](../examples/cases/china10y/README.md)
+
+在 tms17l，如需查看以前试验所保存的资料，中国子域 NetCDF 在 `/tera11/zhwei/mpas-colm-work/data/era5-china/`，美国本土的 NetCDF 和 WPS 中间场在美国算例的 `data/raw/` 与 `data/wps/`。这些目录可供查阅，空目录流程按上面的公开源地址下载。 [美国本土资料](../examples/cases/conus120/README.md)
 
 #### 从 CDS 下载区域 GRIB
 
@@ -342,12 +344,16 @@ ls -lh CFSR_PL:2010-10-23_*
 | 运行辅助表 | `COLM_RUNTIME` 保存所选过程所需的辅助表。例如 `snicar/snicar_optics_5bnd_mam_c211006.nc` 和 `snicar/snicar_drdt_bst_fit_60_c070416.nc`。具体由 CoLM namelist 和编译选项决定。 |
 | 两份目录 namelist | `colm2024.nml` 给出原始地表产品、子目录和字段，`ERA5.nml` 提供 CoLM 初始化阶段的强迫目录格式定义，两份都要可读。 |
 
-在 tms17l 直接指向共享目录和已归档的目录配置即可：
+在 tms17l 使用共享原始数据。将两份目录配置从匹配的 CoLM-Desktop 源码提交下载到新试验目录：
 
 ```bash
 export COLM_RAW=/shr03/CoLMrawdata
 export COLM_RUNTIME=/shr03/CoLMruntime
-export COLM_CATALOG=/tera11/zhwei/mpas-colm-work/data
+export COLM_CATALOG="$MPAS_WORK/data/colm-catalog"
+mkdir -p "$COLM_CATALOG"
+catalog_source=https://raw.githubusercontent.com/zhongwangwei/CoLM-Desktop/4713abfc04cc17691e3a6777baf33d0fba85f97e/vendor/CoLM202X/run
+curl -fL --retry 3 "$catalog_source/rawdata/colm2024.nml" -o "$COLM_CATALOG/colm2024.nml"
+curl -fL --retry 3 "$catalog_source/forcing/ERA5.nml" -o "$COLM_CATALOG/ERA5.nml"
 ls -ld "$COLM_RAW" "$COLM_RUNTIME"
 test -s "$COLM_CATALOG/colm2024.nml"
 test -s "$COLM_CATALOG/ERA5.nml"
@@ -611,11 +617,11 @@ CoLM 要求 MPAS 使用 Gregorian 历法和整秒时钟，近地层方案启用�
 
 ## 三个算例
 
-每个算例目录中的 `README.md` 给出完整步骤，`case.json` 保存本例设置，区域还有 `domain.pts`。分别运行 `download.sh` 和各个 `run.sh` 阶段可逐步检查。完成依赖和 CoLM 原始资料配置后，`run.sh all` 顺序执行全流程。默认将输入下载到该算例的 `data/`，各阶段输出也保存在该算例目录下。 [三个算例的下载及运行入口](../examples/cases/README.md)
+每个算例目录中的 `README.md` 给出完整步骤，`case.json` 保存本例设置，区域还有 `domain.pts`。分别运行 `download.sh` 和各个 `run.sh` 阶段可逐步检查。完成依赖和 CoLM 原始资料配置后，`run.sh all` 顺序执行全流程。默认将输入下载到该算例的 `data/`，各阶段输出也保存在该算例目录下。 [各算例的下载及运行入口](../examples/cases/README.md)
 
 ### 例一：中国区域
 
-[从零复现中国 120 公里 ERA5 算例](../examples/cases/china120/README.md)。从安装和数据目录开始，逐步裁剪网格、制备三类大气输入和 CoLM 地表、跑 12 小时、从 06 UTC 续跑，并在 tms17l 上准备十年试验。
+[从零运行中国 120 公里 ERA5 算例](../examples/cases/china120/README.md)。从安装和数据目录开始，逐步裁剪网格、制备三类大气输入和 CoLM 地表、跑 12 小时、从 06 UTC 续跑，十年试验有独立的配置与日期控制。
 
 ### 例二：美国本土区域
 
@@ -624,6 +630,30 @@ CoLM 要求 MPAS 使用 Gregorian 历法和整秒时钟，近地层方案启用�
 ### 例三：全球区域
 
 [从零配置全球 480 公里 CFSR 算例](../examples/cases/global480/README.md)。给出全球静态网格和单时次 CFSR 的下载命令、大气与陆面初值制作、30 分钟积分以及从第 10 分钟续跑的命令。
+
+### 中国区域十年连续试验
+
+本例以 2001-01-01 00 UTC 起报，连续积分至 2011-01-01 00 UTC。两组共用 ARCO ERA5 大气初值、六小时边界和逐日海表。CoLM 采用 2001 年土地覆盖和固定月 LAI/SAI 季节循环。安装四个程序并设置 `COLM_RAW`、`COLM_RUNTIME`、`COLM_CATALOG` 后，从仓库根目录分步执行。 [独立案例的安装和配置](../examples/cases/china10y/README.md)
+
+```bash
+export MPAS_CASES="$MPAS_WORK/cases"
+export MPAS_RANKS=16 COLM_RANKS=33 OMP_NUM_THREADS=1
+unset MPAS_DATA MPAS_MET MPAS_SST COLM_CASE_NAME
+long=examples/cases/china10y
+case_dir="$MPAS_CASES/china10y"
+bash "$long/run.sh" mesh
+bash "$long/download.sh" 2001-01
+bash "$long/run.sh" atmos-input 2001-01
+bash "$long/run.sh" prepare
+bash "$long/run.sh" land-surface
+bash "$long/run.sh" land-init
+bash "$long/run.sh" run
+bash "$long/run.sh" compare
+```
+
+`mesh` 下载 UCAR 父网格并裁剪中国域。`download.sh 2001-01` 从公共 ARCO 下载首月区域 NetCDF 到 `data/arco/2001-01/raw/`。`atmos-input` 批量生成 `wps/`，再生成 `case7/mpas.init.nc` 和首月 `forcing/2001-01/`。`prepare` 继续逐月下载和制备，复用核对通过的月份。整段时次包括 14,609 份边界和 3,653 份海表，最后一份位于 `forcing/2011-01/`。气象字段、两个 WPS 前缀和按日期批转换示例见本手册的[下载和转换步骤](#从-google-arco-下载和转换)。
+
+陆面阶段生成实际使用的 `land/colm.nml`、地表参数和 CoLM 冷启动文件。`run/noah/` 与 `run/colm/` 分别保存大气输出和检查点。续跑以该组最后一个完整检查点为起点，例如 `bash "$long/run.sh" resume --scheme colm --restart-at 2001-01-31T00:00:00`。CoLM 续跑还需同一时刻的陆面状态。两个作业都结束后，`compare` 写 `comparison-monthly.csv`，保存两个方案的月统计量及差值。 [完整命令、产物及校验方法](../examples/cases/china10y/README.md)
 
 ## 输出检查和方案比较
 

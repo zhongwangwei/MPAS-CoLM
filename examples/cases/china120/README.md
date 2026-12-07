@@ -20,11 +20,14 @@ bash examples/cases/china120/run.sh all
 export MPAS_WORK=/tera11/zhwei/mpas-colm-work/china-tutorial
 export MPAS_SRC="$MPAS_WORK/source"
 export COLM_RAW=/shr03/CoLMrawdata COLM_RUNTIME=/shr03/CoLMruntime
-export COLM_CATALOG=/tera11/zhwei/mpas-colm-work/data
+export COLM_CATALOG="$MPAS_WORK/data/colm-catalog"
 export BIN="$MPAS_WORK/bin"
 export MPAS_CASES="$MPAS_WORK/cases"
 export MPAS_RANKS=16 COLM_RANKS=33 OMP_NUM_THREADS=1
-mkdir -p "$MPAS_WORK/tools"
+mkdir -p "$MPAS_WORK/tools" "$COLM_CATALOG"
+catalog_source=https://raw.githubusercontent.com/zhongwangwei/CoLM-Desktop/4713abfc04cc17691e3a6777baf33d0fba85f97e/vendor/CoLM202X/run
+curl -fL --retry 3 "$catalog_source/rawdata/colm2024.nml" -o "$COLM_CATALOG/colm2024.nml"
+curl -fL --retry 3 "$catalog_source/forcing/ERA5.nml" -o "$COLM_CATALOG/ERA5.nml"
 if [[ ! -d "$MPAS_SRC/.git" ]]; then
     git clone https://github.com/zhongwangwei/MPAS-CoLM.git "$MPAS_SRC"
 fi
@@ -48,34 +51,33 @@ export COLM_PREP_BIN=/tera11/zhwei/mpas-colm-build/colm-relink/run
 export MPAS_LIMITED_AREA="$ARCHIVE/deps/MPAS-Limited-Area"
 ```
 
-## 2. 准备 ERA5 大气与海表文件
+## 2. 从公共 ERA5 下载气象资料
 
-在 `tms17l` 上复现已跑过的 ARCO 算例，直接使用以下目录。源资料取自 5–71°N、53–154°E。大气和海表转换后的文件前缀分别为 `ERA5:` 和 `ERA5_SST:`。
+本例可以选择 ARCO 区域 NetCDF 或 NCAR 公开档案。下面先给出从公共 ARCO 数据源开始的步骤。所需时次为 2001-01-01 00、06、12 UTC 的大气场，以及 1 月 1 日、2 日 00 UTC 的海表场。
 
-```bash
-export MPAS_DATA="$ARCHIVE/data/china120-grid"
-export MPAS_MET="$ARCHIVE/run/china10y/atmos_input/intermediate"
-export MPAS_SST="$MPAS_MET"
-for hour in 00 06 12; do test -s "$MPAS_MET/ERA5:2001-01-01_$hour" || exit 1; done
-test -s "$MPAS_SST/ERA5_SST:2001-01-01_00"
-test -s "$MPAS_SST/ERA5_SST:2001-01-02_00"
-```
+### 在空目录下载 ARCO 并批量转换
 
-需要从 tms17l 上已下载的 ARCO NetCDF 重新转换时，在新目录重新生成 WPS 文件：
+下载需要 Python 的 `requests`、`numcodecs` 和系统 Blosc 动态库。tms17l 的系统 Python 已安装这两个包。其他机器可在自己的 Python 环境中用 `python3 -m pip install requests numcodecs` 补齐。下载会提取 5–71°N、53–154°E，保存区域 NetCDF。以下命令先下载静态父网格，再直接请求公共 ARCO 资料。
 
 ```bash
-export MPAS_MET="$MPAS_WORK/data/arco-wps"
+cd "$MPAS_SRC"
+python3 -c 'import requests, numcodecs'
+case_dir="$MPAS_CASES/china120"
+export MPAS_DATA="$case_dir/data"
+python3 examples/fetch_inputs.py mesh120
+arco=examples/cases/china10y/arco
+arco_dates=(--start 2001-01-01T00:00:00 --end 2001-01-02T00:00:00 --initial 2001-01-01T00:00:00)
+python3 "$arco/fetch.py" "${arco_dates[@]}" --output "$MPAS_DATA/arco/raw"
+python3 "$arco/to_wps.py" "${arco_dates[@]}" \
+    --input "$MPAS_DATA/arco/raw" --output "$MPAS_DATA/arco/wps"
+export MPAS_MET="$MPAS_DATA/arco/wps"
 export MPAS_SST="$MPAS_MET"
-arco="$ARCHIVE/data/era5-china"
-writer="$ARCHIVE/run/china10y/atmos_input/era5_to_wps.py"
-python3 "$writer" "$arco/era5-2001010100.nc" "$MPAS_MET" --initial
-python3 "$writer" "$arco/era5-2001010106.nc" "$MPAS_MET"
-python3 "$writer" "$arco/era5-2001010112.nc" "$MPAS_MET"
-python3 "$writer" "$arco/era5-2001010200.nc" "$MPAS_MET" --surface-only
 ls -lh "$MPAS_MET"/{ERA5:,ERA5_SST:}*
 ```
 
-在另一台机器从公开数据起步，可用下面的 NCAR 路线。它下载全球原始文件并在初始化时插值到中国网格。NCAR 源与 ARCO 试跑的源网格不同，结果可以比较，但逐值复现之前的短跑应使用同一份 ARCO 输入。预留至少 25 GB 原始数据存储空间，另留 WPS 文件和模式输出空间。下载中断后重跑同一命令继续。
+转换器按日期循环，并在起报时刻加入冷启动字段。上述日期范围还会生成 00/06/12 之外的末尾大气记录，MPAS 短跑只读取所需时次。此转换器面向本仓库约定的 ARCO 区域 NetCDF，可以处理其他年月。十年分月下载、转换及末时次管理使用[独立十年算例](../china10y/README.md)。 [Google ARCO 资料来源](https://github.com/google-research/arco-era5)
+
+### 使用 NCAR 档案下载入口
 
 ```bash
 cd "$MPAS_SRC"
@@ -84,7 +86,7 @@ bash examples/cases/china120/download.sh
 ls -lh "$MPAS_CASES/china120/data/era5-pilot/wps"
 ```
 
-这条命令下载 120 公里父网格、3 个大气时次所需的 ERA5 气压层和地面文件，以及两天的海表输入。转换时单独写海温、海冰和陆海掩膜，避免地表肤温覆盖海温。 [下载脚本及文件清单](../../fetch_inputs.py) · [NCAR 变量与转换说明](https://github.com/NCAR/era5_to_int#overview)
+下载器获取 120 公里父网格、所需时次的公开 NCAR ERA5 气压层和地面文件，分别生成 `ERA5:` 与 `ERA5_SST:` 前缀。原始档案约 22.6 GB。两个来源的网格细节不同，连续积分和续跑应使用同一套气象来源。 [NCAR 变量与转换说明](https://github.com/NCAR/era5_to_int#overview)
 
 ## 3. 裁剪网格并制备三类大气输入
 
@@ -166,92 +168,6 @@ done
 bash examples/cases/china120/run.sh atmos-input
 ```
 
-## 6. 在 tms17l 扩展到 2001–2010 年
+## 6. 从零做十年试验
 
-tms17l 已有这项试验的 ARCO 下载、按月制备、边界拼接和积分脚本。原工作目录为 `/tera11/zhwei/mpas-colm-work`，和上面的新试跑工作目录分开。先检查现有进程、检查点和完成标记，避免重复下载或启动同一个试验。
-
-```bash
-cd /tera11/zhwei/mpas-colm-work
-tail -6 data/era5-china/decade-download.log
-ls -l data/era5-china/decade-download.exit run/china10y/full-input/prepare.exit 2>/dev/null
-for p in data/era5-china/decade-download.pid run/china10y/decade/{input,noah,colm,compare}.pid; do
-    [[ ! -s "$p" ]] || ps -o pid,etime,args -p "$(cat "$p")"
-done
-```
-
-已有的大气长期配置位于 `run/china10y/decade/{noah,colm}/namelist.atmosphere`，输入从 `run/china10y/full-input/` 链接。终点为 2011-01-01 00 UTC，六小时边界和每日海表文件都应覆盖终点。排队的 CoLM 作业使用 `run/china10y/decade/colm/land-decade/colm.nml`，其中固定使用 2001 年月 LAI，并将十年陆面检查点写入独立的 `land-decade` 目录。下面的命令用于复现和建立另一个试验副本。
-
-如需恢复已停止的原批处理，先检查各脚本的输入依赖和上一条完成标记。已有同阶段进程时让它继续。下载和逐月制备可分别在前台运行以下命令，后者会等待各月下载标记。需要断开 SSH 时，从新的日志文件用 `nohup bash 脚本 > 日志 2>&1 &` 或集群调度器启动。
-
-```bash
-cd /tera11/zhwei/mpas-colm-work
-(cd data/era5-china && bash download_2001_2010.sh)
-(cd run/china10y && bash prepare_era5_decade.sh)
-```
-
-`prepare_era5_decade.sh` 检查 00、06、12、18 UTC 的 LBC 和每天 00 UTC 的海表输入。待制备成功后，从原输入另建一对运行目录。下面固定土地覆盖为 2001 年，并让 2001 年的月叶面积指数（LAI）在每年循环。已有同一长期试验在运行时，先按本节开头的命令核对其状态。
-
-```bash
-cd /tera11/zhwei/mpas-colm-work/run/china10y
-test "$(cat full-input/prepare.exit)" = 0 || exit 1
-test -s full-input/lateral/lbc.2011-01-01_00.00.00.nc || exit 1
-test -s full-input/surface/sst.2011-01-01.nc || exit 1
-python3 configure_atmosphere.py decade-fixed full-input 2011-01-01T00:00:00 \
-    --interval-hours 6 --daily-sst
-long_land="$PWD/decade-fixed/land"
-old_land="$PWD/land/era5_china_2001"
-new_land="$long_land/era5_china_2001"
-mkdir -p "$new_land/restart"
-ln -s "$old_land/landdata" "$new_land/landdata"
-cp -a "$old_land/restart/const" "$old_land/restart/2001-001-00000" "$new_land/restart/"
-python3 - "$long_land" <<'PY'
-from pathlib import Path
-import re
-import sys
-
-land = Path(sys.argv[1])
-config = Path("land/colm.nml").read_text()
-values = {
-    "DEF_dir_output": f"'{land}'",
-    "DEF_simulation_time%end_year": "2011",
-    "DEF_simulation_time%end_month": "1",
-    "DEF_simulation_time%end_day": "1",
-    "DEF_simulation_time%end_sec": "0",
-    "DEF_LAI_MONTHLY": ".true.",
-    "DEF_LAI_CHANGE_YEARLY": ".false.",
-}
-for key, value in values.items():
-    config, changed = re.subn(rf"(?im)^ *{re.escape(key)} *=.*$", f"    {key} = {value}", config)
-    if not changed:
-        config = config.replace("\n/", f"\n    {key} = {value}\n/", 1)
-(land / "colm.nml").write_text(config)
-path = Path("decade-fixed/colm/namelist.atmosphere")
-config, changed = re.subn(r"(?im)^ *config_colm_namelist *=.*$",
-                          f"    config_colm_namelist = '{land / 'colm.nml'}'", path.read_text())
-assert changed == 1
-path.write_text(config)
-PY
-```
-
-要做逐年月 LAI 的敏感性试验，另建目录，将 `DEF_LAI_CHANGE_YEARLY` 设为 `.true.`，并在 `mksrfdata.x` 之前补齐覆盖整个试验时段的原始 LAI。重新生成陆面参数和冷启动文件后再启动。
-
-```bash
-source /opt/netcdf-stack-env.sh
-export ARCHIVE=/tera11/zhwei/mpas-colm-work
-export LD_LIBRARY_PATH="$ARCHIVE/deps/cfast/install/lib:${LD_LIBRARY_PATH:-}"
-export OMP_NUM_THREADS=1
-for scheme in noah colm; do
-    (
-        cd "decade-fixed/$scheme"
-        nohup mpiexec -n 16 "$ARCHIVE/atmosphere/atmosphere_model" > stdout.log 2>&1 &
-        echo "$!" > model.pid
-    )
-done
-```
-
-遇到中断时用各自上一对完整检查点续跑。设置 `config_do_restart=.true.`，把 `config_start_time` 改成该检查点 UTC 时刻，保持结束时间不变。CoLM 要保留 `restart/const` 和同一时刻的陆面状态。两组达到共同的 2011-01-01 00 UTC 终点之后，执行月尺度对比：
-
-```bash
-python3 compare.py mesh/china120.static.nc decade-fixed/noah decade-fixed/colm \
-    --stop 2011-01-01T00:00:00 --interval-hours 6 --output decade-fixed/monthly.csv
-```
+[中国十年独立算例](../china10y/README.md)给出从公共 ARCO 下载、逐月制备到两组连续积分和按月对比的全部命令。十年 case 自己下载数据并生成网格、初值、侧边界和陆面文件，使用独立的配置和工作目录。
