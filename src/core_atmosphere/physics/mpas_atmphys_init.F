@@ -425,7 +425,7 @@ use mpas_stream_manager
        call init_lsm_noahmp(configs,mesh,clock,diag_physics,diag_physics_noahmp,output_noahmp,sfc_input)
 #ifdef MPAS_COLM
     elseif(config_lsm_scheme .eq. 'sf_colm') then
-       call init_lsm_colm(dminfo,configs,clock)
+       call init_lsm_colm(dminfo,configs,mesh,clock,diag_physics,sfc_input)
 #endif
     endif
  endif

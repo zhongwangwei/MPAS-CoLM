@@ -635,6 +635,8 @@ module atm_core
    
       type (domain_type), intent(inout) :: domain
       integer :: ierr
+      logical :: restart_ringing
+      integer :: restart_write_error
    
       real (kind=RKIND) :: dt
       logical, pointer :: config_do_restart
@@ -646,7 +648,7 @@ module atm_core
       character (len=StrKIND), pointer :: config_restart_timestamp_name
 #if defined(MPAS_COLM) && defined(DO_PHYSICS)
       character (len=StrKIND), pointer :: config_lsm_scheme
-      integer :: colm_date(3), stream_write_error
+      integer :: colm_date(3)
 #endif
       integer :: itimestep
       integer :: iounit
@@ -870,20 +872,26 @@ module atm_core
 
          call mpas_timer_start('stream_output')
          call mpas_dmpar_get_time(output_start_time)
+         restart_ringing = MPAS_stream_mgr_ringing_alarms(domain % streamManager, streamID='restart', direction=MPAS_STREAM_OUTPUT, ierr=ierr)
+         restart_write_error = MPAS_STREAM_MGR_NOERR
+         if (restart_ringing) then
+            call mpas_stream_mgr_write(domain % streamManager, streamID='restart', ierr=restart_write_error)
+            call mpas_stream_mgr_reset_alarms(domain % streamManager, streamID='restart', direction=MPAS_STREAM_OUTPUT, ierr=ierr)
+         end if
          call mpas_stream_mgr_write(domain % streamManager, ierr=ierr)
-#if defined(MPAS_COLM) && defined(DO_PHYSICS)
-         stream_write_error = ierr
-#endif
          call mpas_dmpar_get_time(output_stop_time)
          call mpas_timer_stop('stream_output')
-         if (ierr /= MPAS_STREAM_MGR_NOERR .and. &
-             ierr /= MPAS_STREAM_MGR_ERR_CLOBBER_FILE .and. &
-             ierr /= MPAS_STREAM_MGR_ERR_CLOBBER_REC) then
+         if ((ierr /= MPAS_STREAM_MGR_NOERR .and. &
+              ierr /= MPAS_STREAM_MGR_ERR_CLOBBER_FILE .and. &
+              ierr /= MPAS_STREAM_MGR_ERR_CLOBBER_REC) .or. &
+             (restart_write_error /= MPAS_STREAM_MGR_NOERR .and. &
+              restart_write_error /= MPAS_STREAM_MGR_ERR_CLOBBER_FILE .and. &
+              restart_write_error /= MPAS_STREAM_MGR_ERR_CLOBBER_REC)) then
             call mpas_log_write('********************************************************************************', messageType=MPAS_LOG_ERR)
             call mpas_log_write('Error writing one or more output streams',                                         messageType=MPAS_LOG_ERR)
             call mpas_log_write('********************************************************************************', messageType=MPAS_LOG_CRIT)
          end if
-         if (MPAS_stream_mgr_ringing_alarms(domain % streamManager, direction=MPAS_STREAM_OUTPUT, ierr=ierr)) then
+         if (restart_ringing .or. MPAS_stream_mgr_ringing_alarms(domain % streamManager, direction=MPAS_STREAM_OUTPUT, ierr=ierr)) then
             call mpas_log_write('Timing for diagnostic computation: $r s', realArgs=(/real(diag_stop_time - diag_start_time, kind=RKIND)/))
             call mpas_log_write('Timing for stream output: $r s', realArgs=(/real(output_stop_time - output_start_time, kind=RKIND)/))
          end if
@@ -906,16 +914,16 @@ module atm_core
 
          ! Only after we've successfully written the restart file should we we
          !    write the restart_timestamp file
-         if (MPAS_stream_mgr_ringing_alarms(domain % streamManager, streamID='restart', direction=MPAS_STREAM_OUTPUT, ierr=ierr)) then
+         if (restart_ringing) then
 #if defined(MPAS_COLM) && defined(DO_PHYSICS)
             if (config_lsm_scheme == 'sf_colm') then
-               if (stream_write_error /= MPAS_STREAM_MGR_NOERR) &
+               if (restart_write_error /= MPAS_STREAM_MGR_NOERR) &
                   call mpas_log_write('MPAS-CoLM restart stream write failed', messageType=MPAS_LOG_CRIT)
                call colm_clock_date(currTime, colm_date)
                call colm_land_restart(colm_date)
             end if
 #endif
-            if (domain % dminfo % my_proc_id == 0) then
+            if (restart_write_error == MPAS_STREAM_MGR_NOERR .and. domain % dminfo % my_proc_id == 0) then
                call mpas_new_unit(iounit)
                open(iounit,file=trim(config_restart_timestamp_name),form='formatted',status='replace')
                write(iounit,*) trim(timeStamp)

@@ -758,7 +758,10 @@ ifeq "$(COLM)" "1"
 ifeq "$(CORE)" "atmosphere"
 export COLM_DIR := $(CURDIR)/colm
 FCINCLUDES += -I$(COLM_DIR)/.bld
-LIBS += $(COLM_DIR)/libcolm.a -fopenmp
+LIBS += $(COLM_DIR)/libcolm.a
+ifeq "$(OPENMP)" "true"
+LIBS += $(FFLAGS_OMP)
+endif
 ifeq "$(LAPACK)" ""
 ifeq "$(shell uname -s)" "Darwin"
 LIBS += -framework Accelerate
@@ -1558,7 +1561,7 @@ MAIN_DEPS += colm_lib
 .PHONY: colm_lib
 colm_lib:
 	@test "$(FC_SERIAL)" = gfortran || { echo "CoLM requires the GNU Fortran build target"; exit 1; }
-	$(MAKE) -C "$(COLM_DIR)" FF="$(FC) -fopenmp" CC="$(CC)" \
+	$(MAKE) -C "$(COLM_DIR)" FF="$(FC)$(if $(filter true,$(OPENMP)), $(FFLAGS_OMP))" CC="$(CC)" \
 	    $(if $(NETCDFF)$(NETCDF),NETCDF_INC="$(or $(NETCDFF),$(NETCDF))/include") lib
 endif
 

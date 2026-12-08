@@ -39,6 +39,7 @@ module mpas_colm_land
    use MOD_LAIReadin, only: lai_readin
    use MOD_Urban_LAIReadin, only: urbanlai_readin
    use MOD_SnowSnicar, only: snowoptics_init, snowage_init
+   use MOD_UserSpecifiedForcing, only: HEIGHT_mode
 
    implicit none
    private
@@ -111,6 +112,7 @@ contains
       end if
 
       DEF_forcing%has_missing_value = .true.
+      HEIGHT_mode = 'absolute'
       call allocate_1d_forcing()
       call allocate_1d_fluxes()
       if (allocated(forc_aerdep)) forc_aerdep = 0._r8

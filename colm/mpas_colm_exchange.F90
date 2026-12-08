@@ -2,22 +2,27 @@ module mpas_colm_exchange
    use mpi
    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
    use MOD_Precision, only: r8
-   use MOD_Const_Physical, only: rgas, stefnc
+   use MOD_Const_Physical, only: rgas, stefnc, vonkar
    use MOD_Const_LC, only: URBAN
-   use MOD_Namelist, only: DEF_URBAN_RUN
-   use MOD_Vars_Global, only: spval
-   use MOD_Vars_TimeInvariants, only: patchclass
+   use MOD_Namelist, only: DEF_URBAN_RUN, DEF_USE_PFT, DEF_USE_PC, DEF_SPLIT_SOILSNOW, DEF_USE_Dynamic_Lake
+   use MOD_Vars_Global, only: spval, maxsnl
+   use MOD_Vars_TimeInvariants, only: patchclass, patchtype
+   use MOD_LandPFT, only: patch_pft_s, patch_pft_e
+   use MOD_Vars_PFTimeInvariants, only: pftfrac
    use MOD_SPMD_Task, only: p_comm_glb, p_is_worker, CoLM_stop
    use MOD_Forcing, only: forcmask_pch
+   use MOD_Qsadv, only: qsadv
    use MOD_Vars_1DForcing
    use MOD_Vars_1DFluxes, only: fsena, fevpa, lfevpa, fgrnd, rsur, rsub, oroflag
-   use MOD_Vars_TimeVariables, only: coszen, alb, trad, emis, z0m, tref, qref, scv, snowdp, ustar, fsno
+   use MOD_Vars_TimeVariables, only: coszen, alb, trad, emis, z0m, tref, qref, scv, snowdp, ustar, fsno, fq, lai, sai, thermk, &
+                                     t_grnd, tleaf, t_soisno, wliq_soisno, wice_soisno, wdsrf, zwt
+   use MOD_Vars_PFTimeVariables, only: thermk_p, tleaf_p
    use MOD_TimeManager, only: adj2end
    use MOD_MT_Vars, only: mt_reset_rnof_step
    use mpas_colm_land, only: colm_patch_cell, colm_patch_area, colm_land_prepare_step
    implicit none
    private
-   public :: colm_step
+   public :: colm_initial_surface, colm_step
 
    interface
       subroutine CoLMDRIVER(idate, deltim, dolai, doalb, dosst, oro, istep_in)
@@ -33,6 +38,202 @@ module mpas_colm_exchange
 
 contains
 
+   subroutine colm_initial_surface(ids, land, surface)
+      integer, intent(in) :: ids(:)
+      logical, intent(in) :: land(:)
+      real(r8), intent(out) :: surface(18,size(ids))
+
+      integer :: n, i, cell, patch, p, ps, pe, j, snl, lb, ierr
+      logical :: is_dry_lake
+      real(r8) :: area, area_alb, area_z0, broadband, emg, emissivity, tk, tg4, tl, emit_t4, wsum, psum, fsno_c
+      real(r8), allocatable :: active(:), init_buf(:,:)
+
+      if (size(land) /= size(ids) .or. any(ids <= 0)) call CoLM_stop('MPAS-CoLM: invalid owned cell IDs')
+      surface = -1._r8
+      n = max(0, maxval(ids))
+      call MPI_Allreduce(MPI_IN_PLACE, n, 1, MPI_INTEGER, MPI_MAX, p_comm_glb, ierr)
+      allocate(active(n), init_buf(11,n))
+      active = 0._r8
+      do i = 1, size(ids)
+         if (land(i)) active(ids(i)) = 1._r8
+      end do
+      call MPI_Allreduce(MPI_IN_PLACE, active, n, MPI_DOUBLE_PRECISION, MPI_SUM, p_comm_glb, ierr)
+      if (any(active > 1._r8)) call CoLM_stop('MPAS-CoLM: duplicate owned land cell ID')
+
+      init_buf = 0._r8
+      do patch = 1, size(colm_patch_cell)
+         cell = colm_patch_cell(patch)
+         if (cell <= 0) cycle
+         if (cell > n) call CoLM_stop('MPAS-CoLM: patch cell ID exceeds MPAS mesh')
+         if (active(cell) == 0._r8) cycle
+         area = colm_patch_area(patch)
+         if (area <= 0._r8) cycle
+
+         broadband = sum(alb(:,:,patch))/4._r8
+         if (ieee_is_finite(broadband) .and. broadband > 0._r8 .and. broadband < 1._r8 - 1.e-6_r8) then
+            init_buf(2,cell) = init_buf(2,cell) + area * broadband
+            init_buf(10,cell) = init_buf(10,cell) + area
+         end if
+
+         is_dry_lake = .false.
+         if (DEF_USE_Dynamic_Lake .and. patchtype(patch) == 4) then
+            if (allocated(wdsrf)) then
+               if (ieee_is_finite(wdsrf(patch)) .and. wdsrf(patch) /= spval .and. wdsrf(patch) < 100._r8) is_dry_lake = .true.
+            end if
+            if (.not. is_dry_lake .and. allocated(zwt)) then
+               if (ieee_is_finite(zwt(patch)) .and. zwt(patch) /= spval .and. zwt(patch) > 0._r8) is_dry_lake = .true.
+            end if
+         end if
+
+         emg = 0.96_r8
+         if (DEF_URBAN_RUN .and. patchclass(patch) == URBAN) then
+            emissivity = 1._r8
+         else if (patchtype(patch) == 3 .or. (patchtype(patch) == 4 .and. .not. is_dry_lake)) then
+            emissivity = 0.97_r8
+         else
+            if (ieee_is_finite(scv(patch)) .and. scv(patch) /= spval .and. scv(patch) > 0._r8) emg = 0.97_r8
+            if (patchtype(patch) == 0 .and. (DEF_USE_PFT .or. DEF_USE_PC)) then
+               ps = patch_pft_s(patch)
+               pe = patch_pft_e(patch)
+               if (pe >= ps .and. sum(pftfrac(ps:pe)) > 0._r8) then
+                  emissivity = 1._r8 - (1._r8 - emg) * &
+                     sum(min(max(thermk_p(ps:pe), 0._r8), 1._r8)**2 * pftfrac(ps:pe)) / sum(pftfrac(ps:pe))
+               else
+                  emissivity = emg
+               end if
+            else
+               if (ieee_is_finite(lai(patch)) .and. ieee_is_finite(sai(patch)) .and. &
+                   lai(patch) /= spval .and. sai(patch) /= spval .and. lai(patch)+sai(patch) > 1.e-6_r8 .and. &
+                   ieee_is_finite(thermk(patch)) .and. thermk(patch) /= spval) then
+                  emissivity = 1._r8 - (1._r8 - emg) * min(max(thermk(patch), 0._r8), 1._r8)**2
+               else
+                  emissivity = emg
+               end if
+            end if
+         end if
+         emissivity = min(1._r8, max(emissivity, 0.5_r8))
+         init_buf(3,cell) = init_buf(3,cell) + area * emissivity
+
+         ! Compute emitted longwave / stefnc without reflected downwelling LW
+         ! so integrated CoLM checkpoints remain consistent with colm_step.
+         emit_t4 = -1._r8
+         if (DEF_URBAN_RUN .and. patchclass(patch) == URBAN) then
+            if (ieee_is_finite(trad(patch)) .and. trad(patch) /= spval .and. trad(patch) > 0._r8) then
+               emit_t4 = trad(patch)**4
+            else if (ieee_is_finite(t_grnd(patch)) .and. t_grnd(patch) /= spval .and. t_grnd(patch) > 0._r8) then
+               emit_t4 = t_grnd(patch)**4
+            end if
+         else
+            tg4 = -1._r8
+            if (.not. (patchtype(patch) == 3 .or. (patchtype(patch) == 4 .and. .not. is_dry_lake))) then
+               if (DEF_SPLIT_SOILSNOW .and. allocated(t_soisno) .and. &
+                   allocated(wliq_soisno) .and. allocated(wice_soisno)) then
+                  if (ieee_is_finite(fsno(patch)) .and. fsno(patch) /= spval) then
+                     snl = 0
+                     do j = maxsnl+1, 0
+                        if (ieee_is_finite(wliq_soisno(j,patch)) .and. ieee_is_finite(wice_soisno(j,patch)) .and. &
+                            wliq_soisno(j,patch) /= spval .and. wice_soisno(j,patch) /= spval) then
+                           if (wliq_soisno(j,patch) + wice_soisno(j,patch) > 0._r8) snl = snl - 1
+                        end if
+                     end do
+                     lb = snl + 1
+                     if (ieee_is_finite(t_soisno(1,patch)) .and. ieee_is_finite(t_soisno(lb,patch)) .and. &
+                         t_soisno(1,patch) /= spval .and. t_soisno(lb,patch) /= spval) then
+                        if (t_soisno(1,patch) > 0._r8 .and. t_soisno(lb,patch) > 0._r8) then
+                           fsno_c = min(1._r8, max(0._r8, fsno(patch)))
+                           tg4 = (1._r8 - fsno_c) * t_soisno(1,patch)**4 + fsno_c * t_soisno(lb,patch)**4
+                        end if
+                     end if
+                  end if
+               end if
+            end if
+            if (tg4 <= 0._r8 .and. ieee_is_finite(t_grnd(patch)) .and. t_grnd(patch) /= spval) then
+               if (t_grnd(patch) > 0._r8) tg4 = t_grnd(patch)**4
+            end if
+
+            if (tg4 > 0._r8) then
+               if (patchtype(patch) == 3 .or. (patchtype(patch) == 4 .and. .not. is_dry_lake)) then
+                  emit_t4 = emissivity * tg4
+               else if (patchtype(patch) == 0 .and. (DEF_USE_PFT .or. DEF_USE_PC)) then
+                  ps = patch_pft_s(patch)
+                  pe = patch_pft_e(patch)
+                  wsum = 0._r8
+                  psum = 0._r8
+                  do p = ps, pe
+                     if (pftfrac(p) <= 0._r8) cycle
+                     tk = 1._r8
+                     if (ieee_is_finite(thermk_p(p)) .and. thermk_p(p) /= spval) &
+                        tk = min(max(thermk_p(p), 0._r8), 1._r8)
+                     if (tk < 1._r8 .and. ieee_is_finite(tleaf_p(p)) .and. &
+                         tleaf_p(p) /= spval .and. tleaf_p(p) > 0._r8) then
+                        tl = tleaf_p(p)
+                        psum = psum + pftfrac(p) * &
+                           ((1._r8 - tk)*(1._r8 + (1._r8 - emg)*tk)*tl**4 + tk*emg*tg4)
+                     else
+                        psum = psum + pftfrac(p) * (1._r8 - (1._r8 - emg)*tk**2)*tg4
+                     end if
+                     wsum = wsum + pftfrac(p)
+                  end do
+                  if (wsum > 0._r8) then
+                     emit_t4 = psum / wsum
+                  else
+                     emit_t4 = emissivity * tg4
+                  end if
+               else if (ieee_is_finite(lai(patch)) .and. ieee_is_finite(sai(patch)) .and. &
+                        lai(patch) /= spval .and. sai(patch) /= spval .and. lai(patch)+sai(patch) > 1.e-6_r8 .and. &
+                        ieee_is_finite(thermk(patch)) .and. thermk(patch) /= spval .and. &
+                        ieee_is_finite(tleaf(patch)) .and. tleaf(patch) /= spval .and. tleaf(patch) > 0._r8) then
+                  tk = min(max(thermk(patch), 0._r8), 1._r8)
+                  tl = tleaf(patch)
+                  emit_t4 = (1._r8 - tk)*(1._r8 + (1._r8 - emg)*tk)*tl**4 + tk*emg*tg4
+               else
+                  emit_t4 = emissivity * tg4
+               end if
+            else if (ieee_is_finite(trad(patch)) .and. trad(patch) /= spval .and. trad(patch) > 0._r8) then
+               emit_t4 = emissivity * trad(patch)**4
+            end if
+         end if
+         if (emit_t4 > 0._r8) then
+            init_buf(1,cell) = init_buf(1,cell) + area * emit_t4
+            init_buf(9,cell) = init_buf(9,cell) + area * emissivity
+         end if
+
+         if (ieee_is_finite(z0m(patch)) .and. z0m(patch) /= spval .and. z0m(patch) > 0._r8) then
+            init_buf(4,cell) = init_buf(4,cell) + area * z0m(patch)
+            init_buf(11,cell) = init_buf(11,cell) + area
+         end if
+
+         if (ieee_is_finite(scv(patch)) .and. scv(patch) /= spval) &
+            init_buf(5,cell) = init_buf(5,cell) + area * max(0._r8, scv(patch))
+         if (ieee_is_finite(snowdp(patch)) .and. snowdp(patch) /= spval) &
+            init_buf(6,cell) = init_buf(6,cell) + area * max(0._r8, snowdp(patch))
+         if (ieee_is_finite(fsno(patch)) .and. fsno(patch) /= spval) &
+            init_buf(7,cell) = init_buf(7,cell) + area * min(1._r8, max(0._r8, fsno(patch)))
+         init_buf(8,cell) = init_buf(8,cell) + area
+      end do
+      call MPI_Allreduce(MPI_IN_PLACE, init_buf, size(init_buf), MPI_DOUBLE_PRECISION, MPI_SUM, p_comm_glb, ierr)
+
+      do i = 1, size(ids)
+         if (.not. land(i)) cycle
+         cell = ids(i)
+         area = init_buf(8,cell)
+         if (area <= 0._r8) then
+            write(*,*) 'MPAS-CoLM: missing land patches for owned MPAS cell ', cell
+            call CoLM_stop('MPAS-CoLM: land surface dataset does not cover the MPAS land mask')
+         end if
+         area_alb = init_buf(10,cell)
+         area_z0 = init_buf(11,cell)
+         if (init_buf(1,cell) > 0._r8 .and. init_buf(9,cell) > 0._r8) &
+            surface(4,i) = (init_buf(1,cell)/init_buf(9,cell))**0.25_r8
+         if (area_alb > 0._r8) surface(5,i) = init_buf(2,cell)/area_alb
+         surface(6,i) = init_buf(3,cell)/area
+         if (area_z0 > 0._r8) surface(7,i) = init_buf(4,cell)/area_z0
+         surface(12,i) = init_buf(5,cell)/area
+         surface(13,i) = init_buf(6,cell)/area
+         surface(16,i) = init_buf(7,cell)/area
+      end do
+   end subroutine colm_initial_surface
+
    ! Atmospheric fields in MPAS cell order, surface fluxes in SI (snow and runoff in mm).
    subroutine colm_step(start_date, end_date, dt, ids, land, forcing, surface)
       integer, intent(in) :: start_date(3), end_date(3), ids(:)
@@ -43,13 +244,14 @@ contains
       integer :: n, i, cell, patch, ierr, driver_date(3)
       logical :: update_lai
       real(r8) :: beam(2,2), incoming, zenith, cloud, diffuse, visible, broadband, area, emissivity
+      real(r8) :: q_sfc, q_2m, esat, desat, qsat, dqsat
       real(r8), allocatable :: atmosphere(:,:), flux(:,:)
 
       ! shortcut: replicated cell buffers, replace with a sparse exchange for large meshes.
       if (size(land) /= size(ids) .or. any(ids <= 0)) call CoLM_stop('MPAS-CoLM: invalid owned cell IDs')
       n = max(0, maxval(ids))
       call MPI_Allreduce(MPI_IN_PLACE, n, 1, MPI_INTEGER, MPI_MAX, p_comm_glb, ierr)
-      allocate(atmosphere(17,n), flux(19,n))
+      allocate(atmosphere(17,n), flux(20,n))
       atmosphere = 0._r8
       do i = 1, size(ids)
          if (.not. land(i)) cycle
@@ -130,13 +332,37 @@ contains
          incoming = sum(beam)
          broadband = sum(alb(:,:,patch))/4._r8
          if (incoming > 0._r8) broadband = sum(beam*alb(:,:,patch))/incoming
+         if (ieee_is_finite(broadband) .and. broadband > 0._r8 .and. broadband < 1._r8 - 1.e-6_r8) then
+            flux(5,cell) = flux(5,cell) + area * broadband
+            flux(20,cell) = flux(20,cell) + area
+         end if
          emissivity = emis(patch)
          ! The detailed urban scheme provides outgoing longwave but no bulk emissivity.
          if (DEF_URBAN_RUN .and. patchclass(patch) == URBAN) emissivity = 1._r8
-         flux(1:9,cell) = flux(1:9,cell) + area * &
+         if (.not. ieee_is_finite(emissivity) .or. emissivity == spval .or. emissivity <= 0._r8) emissivity = 1._r8
+         emissivity = min(1._r8, max(emissivity, 0.5_r8))
+
+         call qsadv(trad(patch), forc_psrf(patch), esat, desat, qsat, dqsat)
+         if (ustar(patch) > 0._r8 .and. fq(patch) > 0._r8 .and. forc_rhoair(patch) > 0._r8) then
+            q_sfc = forc_q(patch) + fevpa(patch)*fq(patch)/(forc_rhoair(patch)*vonkar*ustar(patch))
+         else
+            q_sfc = forc_q(patch)
+         end if
+         q_sfc = min(max(q_sfc, 0._r8), max(qsat, forc_q(patch)))
+         if (DEF_URBAN_RUN .and. patchclass(patch) == URBAN) then
+            ! CoLMMAIN_Urban overwrites urban qref with relative humidity (q/qsatl).
+            call qsadv(tref(patch), forc_psrf(patch), esat, desat, qsat, dqsat)
+            q_2m = qref(patch) * qsat
+         else
+            q_2m = qref(patch)
+         end if
+         q_2m = min(max(q_2m, 0._r8), 0.99_r8)
+
+         flux(1:4,cell) = flux(1:4,cell) + area * &
             [fsena(patch), fevpa(patch), lfevpa(patch), &
-             trad(patch)**4 - (1._r8-emissivity)*forc_frl(patch)/stefnc, broadband, &
-             emissivity, z0m(patch), tref(patch), qref(patch)]
+             trad(patch)**4 - (1._r8-emissivity)*forc_frl(patch)/stefnc]
+         flux(6:10,cell) = flux(6:10,cell) + area * &
+            [emissivity, z0m(patch), tref(patch), q_2m, q_sfc]
          flux(12:19,cell) = flux(12:19,cell) + area * &
             [scv(patch), snowdp(patch), -fgrnd(patch), ustar(patch), fsno(patch), rsur(patch), rsub(patch), 1._r8]
       end do
@@ -153,9 +379,14 @@ contains
          if (.not. all(ieee_is_finite(flux(:,cell)))) call CoLM_stop('MPAS-CoLM: nonfinite surface flux')
          if (flux(4,cell) <= 0._r8 .or. flux(6,cell) <= 0._r8) &
             call CoLM_stop('MPAS-CoLM: invalid emitted longwave or emissivity')
-         surface(1:9,i) = flux(1:9,cell)/area
+         surface(1:10,i) = flux(1:10,cell)/area
          ! MPAS applies emissivity and reflects downwelling longwave separately.
          surface(4,i) = (flux(4,cell)/flux(6,cell))**0.25_r8
+         if (flux(20,cell) > 0._r8) then
+            surface(5,i) = flux(5,cell)/flux(20,cell)
+         else
+            surface(5,i) = -1._r8
+         end if
          surface(12:18,i) = flux(12:18,cell)/area
       end do
    end subroutine colm_step

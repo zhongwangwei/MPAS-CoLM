@@ -542,7 +542,7 @@ ELSE
          qinfl = 0.
          rsur = max(0.,gwat)
          rsubst = 0.
-         rnof = 0.
+         rnof = rsur
          DO j = 1, nl_soil
             IF(t_soisno(j)>tfrz)THEN
                wice_soisno(j) = 0.0

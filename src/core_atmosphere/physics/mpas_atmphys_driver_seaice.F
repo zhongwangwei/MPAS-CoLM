@@ -243,7 +243,11 @@
        snoalb_p(i,j)    = snoalb(i)
        br_p(i,j)        = br(i)
        chs_p(i,j)       = chs(i)
-       swdown_p(i,j)    = gsw(i)/(1._RKIND-sfc_albedo(i))
+       if(xice(i).ge.xice_threshold .and. xice(i).le.1._RKIND .and. sfc_albedo(i).lt.1._RKIND) then
+          swdown_p(i,j) = gsw(i)/(1._RKIND-sfc_albedo(i))
+       else
+          swdown_p(i,j) = 0._RKIND
+       endif
 
        !--- inout variables:
        do n = 1,num_soils

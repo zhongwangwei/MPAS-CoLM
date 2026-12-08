@@ -590,6 +590,23 @@ $(OBJS_COUPLER): %.o: %.F90 $(HEADER) $(OBJS_PHYSICS) | mkdir_build
 
 mpas_colm_exchange.o: mpas_colm_land.o
 
+BUILD_FLAGS_STAMP := .bld/.build_flags
+BUILD_FLAGS_VALUE := FF=$(FF)|FOPTS=$(FOPTS)|CC=$(CC)|CFLAGS=$(CFLAGS)|INCLUDE_DIR=$(INCLUDE_DIR)
+ifneq ($(BUILD_FLAGS_VALUE),$(shell cat $(BUILD_FLAGS_STAMP) 2>/dev/null))
+BUILD_FLAGS_CHANGED := $(BUILD_FLAGS_STAMP)
+endif
+
+ifdef BUILD_FLAGS_CHANGED
+.PHONY: $(BUILD_FLAGS_CHANGED)
+endif
+$(BUILD_FLAGS_STAMP): | mkdir_build
+	@printf '%s\n' '$(BUILD_FLAGS_VALUE)' > $@
+
+ALL_COLM_OBJS := $(OBJS_SHARED) $(OBJS_MT_CONFIG) $(OBJS_MKSRFDATA) $(OBJS_BASIC) \
+                 $(OBJS_UNITCATCHMENT) $(OBJS_MKINIDATA) $(OBJECTS_CAMA) $(OBJS_MAIN) \
+                 $(OBJS_POST1) $(OBJS_POST2) $(OBJS_POST3) $(OBJS_POST4) $(OBJS_COUPLER)
+$(ALL_COLM_OBJS): $(BUILD_FLAGS_STAMP)
+
 .PHONY: lib
 lib: libcolm.a
 

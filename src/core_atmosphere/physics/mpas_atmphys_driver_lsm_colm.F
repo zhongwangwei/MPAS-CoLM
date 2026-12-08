@@ -8,7 +8,7 @@ module mpas_atmphys_driver_lsm_colm
    use mpas_atmphys_utilities, only: physics_error_fatal, physics_message
    use mpas_atmphys_vars, only: dt_dyn, dt_pbl, xice_threshold
    use mpas_colm_land, only: colm_land_init
-   use mpas_colm_exchange, only: colm_step
+   use mpas_colm_exchange, only: colm_initial_surface, colm_step
    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
    implicit none
    private
@@ -28,17 +28,21 @@ contains
       date(3) = 3600*hour + 60*minute + second
    end subroutine colm_clock_date
 
-   subroutine init_lsm_colm(dminfo, configs, clock)
+   subroutine init_lsm_colm(dminfo, configs, mesh, clock, diag_physics, sfc_input)
       type(dm_info), intent(in) :: dminfo
-      type(mpas_pool_type), intent(in) :: configs
+      type(mpas_pool_type), intent(in) :: configs, mesh
       type(MPAS_Clock_type), intent(in) :: clock
+      type(mpas_pool_type), intent(inout) :: diag_physics, sfc_input
       type(MPAS_Time_type) :: current, next
       type(MPAS_TimeInterval_type) :: step
       character(len=StrKIND), pointer :: namelist_path, calendar, surface_layer
-      integer, pointer :: nblocks
-      logical, pointer :: explicit_decomp
-      real(kind=RKIND), pointer :: co2
-      integer :: current_date(3), next_date(3), ierr, comm
+      integer, pointer :: nblocks, nCellsSolve, ids(:)
+      logical, pointer :: explicit_decomp, do_restart
+      real(kind=RKIND), pointer :: co2, xland(:), xice(:), tsk(:), snow(:), snowh(:), snowc(:)
+      real(kind=RKIND), pointer :: albedo(:), albbck(:), emiss(:), znt(:), z0(:)
+      real(kind=R8KIND), allocatable :: surface(:,:)
+      logical, allocatable :: land(:)
+      integer :: current_date(3), next_date(3), ierr, comm, i, n
 
       call mpas_pool_get_config(configs,'config_colm_namelist',namelist_path)
       call mpas_pool_get_config(configs,'config_colm_co2',co2)
@@ -46,6 +50,7 @@ contains
       call mpas_pool_get_config(configs,'config_sfclayer_scheme',surface_layer)
       call mpas_pool_get_config(configs,'config_number_of_blocks',nblocks)
       call mpas_pool_get_config(configs,'config_explicit_proc_decomp',explicit_decomp)
+      call mpas_pool_get_config(configs,'config_do_restart',do_restart)
       if (calendar /= 'gregorian') call physics_error_fatal('CoLM requires config_calendar_type = gregorian')
       if (surface_layer == 'off') call physics_error_fatal('CoLM requires an active MPAS surface-layer scheme')
       if (explicit_decomp .or. (nblocks /= 0 .and. nblocks /= dminfo%nprocs)) &
@@ -67,6 +72,59 @@ contains
       comm = dminfo%comm
 #endif
       call colm_land_init(trim(namelist_path),comm,current_date)
+      call mpas_pool_get_dimension(mesh,'nCellsSolve',nCellsSolve)
+      call mpas_pool_get_array(sfc_input,'xland',xland)
+      call mpas_pool_get_array(sfc_input,'xice',xice)
+      call mpas_pool_get_array(sfc_input,'sfc_albbck',albbck)
+      call mpas_pool_get_array(diag_physics,'sfc_albedo',albedo)
+      n = nCellsSolve
+      allocate(land(n))
+      land = xland(1:n) <= 1.5_RKIND .and. xice(1:n) < xice_threshold
+      if (.not. do_restart) then
+         call mpas_pool_get_array(mesh,'indexToCellID',ids)
+         call mpas_pool_get_array(sfc_input,'skintemp',tsk)
+         call mpas_pool_get_array(sfc_input,'snow',snow)
+         call mpas_pool_get_array(sfc_input,'snowh',snowh)
+         call mpas_pool_get_array(sfc_input,'snowc',snowc)
+         call mpas_pool_get_array(diag_physics,'sfc_emiss',emiss)
+         call mpas_pool_get_array(diag_physics,'znt',znt)
+         call mpas_pool_get_array(diag_physics,'z0',z0)
+
+         allocate(surface(18,n))
+         call colm_initial_surface(ids(1:n),land,surface)
+         do i = 1, n
+            if (.not. land(i)) cycle
+            if (surface(4,i) > 0._R8KIND) tsk(i) = surface(4,i)
+            if (surface(5,i) > 0._R8KIND .and. surface(5,i) < 1._R8KIND - 1.e-6_R8KIND) then
+               albedo(i) = surface(5,i)
+            else if (albedo(i) <= 0._RKIND .or. albedo(i) >= 1._RKIND - 1.e-6_RKIND) then
+               if (albbck(i) > 0._RKIND .and. albbck(i) < 1._RKIND - 1.e-6_RKIND) then
+                  albedo(i) = albbck(i)
+               else
+                  albedo(i) = 0.2_RKIND
+               end if
+            end if
+            if (surface(6,i) > 0._R8KIND .and. surface(6,i) <= 1._R8KIND) emiss(i) = surface(6,i)
+            if (surface(7,i) > 0._R8KIND) then
+               znt(i) = surface(7,i)
+               z0(i) = znt(i)
+            end if
+            if (surface(12,i) >= 0._R8KIND) snow(i) = surface(12,i)
+            if (surface(13,i) >= 0._R8KIND) snowh(i) = surface(13,i)
+            if (surface(16,i) >= 0._R8KIND) snowc(i) = surface(16,i)
+         end do
+      else
+         do i = 1, n
+            if (.not. land(i)) cycle
+            if (albedo(i) <= 0._RKIND .or. albedo(i) >= 1._RKIND - 1.e-6_RKIND) then
+               if (albbck(i) > 0._RKIND .and. albbck(i) < 1._RKIND - 1.e-6_RKIND) then
+                  albedo(i) = albbck(i)
+               else
+                  albedo(i) = 0.2_RKIND
+               end if
+            end if
+         end do
+      end if
       call physics_message('CoLM land-surface model initialized')
    end subroutine init_lsm_colm
 
@@ -82,10 +140,10 @@ contains
       real(kind=RKIND), pointer :: exner(:,:), pressure_b(:,:), pressure_p(:,:)
       real(kind=RKIND), pointer :: psfc(:), swdown(:), lwdown(:), coszen(:), hpbl(:)
       real(kind=RKIND), pointer :: conv_precip(:), resolved_precip(:), co2
-      real(kind=RKIND), pointer :: xland(:), xice(:), tsk(:), snow(:), snowh(:), snowc(:)
+      real(kind=RKIND), pointer :: xland(:), xice(:), tsk(:), snow(:), snowh(:), snowc(:), albbck(:)
       real(kind=RKIND), pointer :: hfx(:), qfx(:), lh(:), albedo(:), emiss(:), znt(:), z0(:)
-      real(kind=RKIND), pointer :: t2(:), q2(:), grdflx(:), ust(:), sfcrunoff(:), udrunoff(:)
-      character(len=StrKIND), pointer :: convection, microphysics
+      real(kind=RKIND), pointer :: t2(:), q2(:), qsfc(:), grdflx(:), ust(:), sfcrunoff(:), udrunoff(:)
+      character(len=StrKIND), pointer :: convection, microphysics, surface_layer
       real(kind=R8KIND), allocatable :: forcing(:,:), surface(:,:)
       logical, allocatable :: land(:)
       real(kind=R8KIND) :: height, qv, temperature
@@ -112,11 +170,13 @@ contains
       call mpas_pool_get_config(configs,'config_colm_co2',co2)
       call mpas_pool_get_config(configs,'config_convection_scheme',convection)
       call mpas_pool_get_config(configs,'config_microp_scheme',microphysics)
+      call mpas_pool_get_config(configs,'config_sfclayer_scheme',surface_layer)
       if (convection /= 'off') call mpas_pool_get_array(diag_physics,'cuprec',conv_precip)
       if (microphysics /= 'off') call mpas_pool_get_array(diag_physics,'rainncv',resolved_precip)
 
       call mpas_pool_get_array(sfc_input,'xland',xland)
       call mpas_pool_get_array(sfc_input,'xice',xice)
+      call mpas_pool_get_array(sfc_input,'sfc_albbck',albbck)
       call mpas_pool_get_array(sfc_input,'skintemp',tsk)
       call mpas_pool_get_array(sfc_input,'snow',snow)
       call mpas_pool_get_array(sfc_input,'snowh',snowh)
@@ -130,6 +190,7 @@ contains
       call mpas_pool_get_array(diag_physics,'z0',z0)
       call mpas_pool_get_array(diag_physics,'t2m',t2)
       call mpas_pool_get_array(diag_physics,'q2',q2)
+      call mpas_pool_get_array(diag_physics,'qsfc',qsfc)
       call mpas_pool_get_array(diag_physics,'grdflx',grdflx)
       call mpas_pool_get_array(diag_physics,'ust',ust)
       call mpas_pool_get_array(diag_physics,'sfcrunoff',sfcrunoff)
@@ -170,12 +231,27 @@ contains
          qfx(i) = surface(2,i)
          lh(i) = surface(3,i)
          tsk(i) = surface(4,i)
-         albedo(i) = surface(5,i)
+         if (surface(5,i) > 0._R8KIND .and. surface(5,i) < 1._R8KIND - 1.e-6_R8KIND) then
+            albedo(i) = surface(5,i)
+         else if (albedo(i) <= 0._RKIND .or. albedo(i) >= 1._RKIND - 1.e-6_RKIND) then
+            if (albbck(i) > 0._RKIND .and. albbck(i) < 1._RKIND - 1.e-6_RKIND) then
+               albedo(i) = albbck(i)
+            else
+               albedo(i) = 0.2_RKIND
+            end if
+         end if
          emiss(i) = surface(6,i)
          znt(i) = surface(7,i)
          z0(i) = znt(i)
          t2(i) = surface(8,i)
-         q2(i) = surface(9,i)/(1._R8KIND-surface(9,i))
+         q2(i) = min(max(surface(9,i), 0._R8KIND), 0.99_R8KIND)
+         q2(i) = q2(i)/(1._R8KIND - q2(i))
+         if (trim(surface_layer) == 'sf_mynn') then
+            qsfc(i) = surface(10,i)
+         else
+            qsfc(i) = min(max(surface(10,i), 0._R8KIND), 0.99_R8KIND)
+            qsfc(i) = qsfc(i)/(1._R8KIND - qsfc(i))
+         end if
          snow(i) = surface(12,i)
          snowh(i) = surface(13,i)
          grdflx(i) = surface(14,i)
