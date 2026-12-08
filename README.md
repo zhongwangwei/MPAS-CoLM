@@ -24,7 +24,7 @@ make gfortran CORE=atmosphere COLM=1 AUTOCLEAN=true
 make -C colm mksrfdata.x mkinidata.x FF='mpif90 -fopenmp' CC=mpicc
 ```
 
-编译会生成大气初值程序 `init_atmosphere_model`、双方案大气程序 `atmosphere_model`，以及 `colm/run/` 下的两个 CoLM 预处理程序。初次配置依赖、保留缺省模板和重新构建的方法见[安装与编译](docs/user-guide.zh-CN.md#安装与编译)。
+编译会生成大气初值程序 `init_atmosphere_model`、双方案大气程序 `atmosphere_model`，以及 `colm/run/` 下的两个 CoLM 预处理程序。`CORE=atmosphere COLM=1` 默认按 `OPENMP=false` 编译（如需启用可传 `OPENMP=true`），`colm/Makefile` 会在 `colm/.bld/.build_flags` 中跟踪编译与 OpenMP 选项并在切换 `OPENMP` 时自动重编，避免混用构建产物；若 NetCDF 头文件不在系统默认路径，构建 `mksrfdata.x`/`mkinidata.x` 时补充 `NETCDF_INC="${NETCDFF:-$NETCDF}/include"`。初次配置依赖、保留缺省模板和重新构建的方法见[安装与编译](docs/user-guide.zh-CN.md#安装与编译)。
 
 ## 下载和制备数据
 
@@ -71,7 +71,7 @@ bash "$example/run.sh" run
 bash "$example/run.sh" compare
 ```
 
-默认数据位于 `$MPAS_WORK/cases/china10y/data/`，制备后的边界和海表在 `forcing/YYYY-MM/`。完整期为 2001-01-01 00 UTC 至 2011-01-01 00 UTC。终点时刻也会准备。 [十年算例完整流程](examples/cases/china10y/README.md)
+默认数据位于 `$MPAS_WORK/cases/china10y/data/`，制备后的边界和海表在 `forcing/YYYY-MM/`。完整期为 2001-01-01 00 UTC 至 2011-01-01 00 UTC，终点时刻也会准备。工作流显式将 `diagnostics` 与 `output`（`history.*`）流的 `reference_time` 固定为初始起报时间（避免自定义 `--checkpoint-days` 续跑后输出日期漂移），首次启动若在产出模型 `.nc` 文件前失败可直接重试 `run`，续跑前会在 `<scheme>.active` 锁保护下核对 MPAS 及 CoLM 各分块检查点后再归档后续输出。 [十年算例完整流程](examples/cases/china10y/README.md)
 
 裸 MPAS 网格需要先下载 WPS 地理资料，将 `config_geog_data_path` 指向解压目录，用一个进程在 case 7 启用 `config_static_interp` 和 `config_native_gwd_static`，关闭大气垂直网格和天气场插值，制作 `mesh.static.nc`。多日或多年 CFSR 试验从 GDEX `d093000` 取六小时气压层 `pgbh06`、地面 `flxf06` 和海表场，2011 年起的对应档案为 CFSv2 `d094000`。在 WPS 转换目录链接匹配的 `Vtable` 和 GRIB 文件，将 `interval_seconds` 设为 21600、`out_format` 设为 `WPS`，执行 `ungrib.exe`。按有效时刻准备 `CFSR:`，每日海表用独立前缀。 [ERA5 下载与转换](docs/user-guide.zh-CN.md#era5-下载和转换) · [MPAS 静态场](docs/user-guide.zh-CN.md#用裸网格制备-mpas-静态场) · [CFSR 连续试验资料](docs/user-guide.zh-CN.md#cfsr-连续试验资料)
 
@@ -141,6 +141,11 @@ ls -ld "$case_dir/land/china120"/{landdata,restart/const,restart/2001-001-00000}
 ```
 
 把这两行合并到已有的 `&physics` 组。用 `mpiexec -n 4 /absolute/path/to/atmosphere_model` 启动时，算例还需要对应的 4 进程 MPAS 分区文件。切换为 `sf_noahmp` 后，大气输入可以复用，Noah-MP 无需 CoLM 的陆面文件。
+
+在线耦合与重启约定：
+- CoLM 在线阶段固定采用 `HEIGHT_mode = 'absolute'`（读取 MPAS 底层强迫高度），使用物理块体发射率 `1 - (1 - emg) * thermk^2`、夜间反照率保持、与近地层方案一致的 `qsfc` 回写；启用 `DEF_URBAN_RUN` 时在斑块聚合前将城市 `qref`（相对湿度）统一转为比湿并防饱和溢出，保证 MPAS `q2` 正确。
+- 默认 `vanGenuchten_Mualem_SOIL_MODEL` 自动启用 `DEF_USE_VariablySaturatedFlow`（`WATER_VSF`）；`WATER_2014` 与 `WATER_VSF` 均传入 `defer_surface_ice_overflow = (patchtype == 0)` 处理冬季表层凝霜孔隙溢出。
+- MPAS `restart` 流包含 `coszr` 与 `swdnb` 以保持辐射耦合重启一致，且仅在重启文件写入成功后才更新 `restart_timestamp`。
 
 ## 源码入口
 

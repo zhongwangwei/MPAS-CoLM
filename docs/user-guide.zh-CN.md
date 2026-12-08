@@ -85,7 +85,7 @@ cp colm/run/mksrfdata.x colm/run/mkinidata.x "$BIN/"
 ls -lh "$BIN"/{init_atmosphere_model,atmosphere_model,mksrfdata.x,mkinidata.x}
 ```
 
-这里使用仓库的 GNU Make 耦合入口。第二次构建用 `AUTOCLEAN=true` 重新编译构建选项有变化的共享代码。编译会在源码根目录生成大气物理查找表链接，运行时需要这些文件。更换 MPI 或编译器时，使用独立构建目录，或先保存所需程序和模板，再以相应的 `CORE` 执行 `make clean` 后重编译。
+这里使用仓库的 GNU Make 耦合入口，默认按 `OPENMP=false` 编译 `atmosphere_model`（如需 OpenMP 可显式传 `OPENMP=true`）。`colm/Makefile` 会将编译器与 OpenMP 编译选项记录在 `colm/.bld/.build_flags` 中，切换 `OPENMP` 时会自动触发 CoLM 全量重编，避免混用 OpenMP 与非 OpenMP 目标文件。若 NetCDF 头文件位于自定义前缀，构建 `mksrfdata.x` 和 `mkinidata.x` 时补充 `NETCDF_INC="${NETCDFF:-$NETCDF}/include"`。第二次构建建议保留 `AUTOCLEAN=true` 以重编选项有变化的 MPAS 共享代码；可用 `ldd "$BIN/atmosphere_model" | grep gomp` 核对最终是否链接了 OpenMP 库。编译会在源码根目录生成大气物理查找表链接，运行时需要这些文件。更换 MPI 或编译器时，使用独立构建目录，或先保存所需程序和模板，再以相应的 `CORE` 执行 `make clean` 后重编译。
 
 ## 下载和准备输入资料
 
@@ -542,6 +542,12 @@ PY
 
 这里采用 CoLM 自身的冷启动土壤和雪状态，MPAS Noah-MP 的初始土壤状态来自大气预处理。若比较长时陆面反馈，应记录初始化差异并单独检查初期过渡段。耦合版要求河道路由、BGC、灌溉、动态土地利用变化、物质输运、强迫降尺度、外部臭氧或气溶胶、卫星发射率、虚拟 WMO 斑块和离线基流优化处于关闭状态。从已验证的 LCT 配置起步时，保持其余可选功能的默认关闭设置。 [在线初始化检查](../colm/mpas_colm_land.F90)
 
+在线耦合与水热过程细节：
+- `mpas_colm_land.F90` 在初始化时自动设置 `HEIGHT_mode = 'absolute'`，与 MPAS 底层实际高度一致。
+- 默认 `vanGenuchten_Mualem_SOIL_MODEL` 会自动启用 `DEF_USE_VariablySaturatedFlow` 并走 `WATER_VSF` 水文分支；`WATER_2014` 与 `WATER_VSF` 在 `CoLMMAIN.F90` 中均传入 `defer_surface_ice_overflow = (patchtype == 0)`，并已修正静态湿地径流。
+- 当开启 `DEF_URBAN_RUN = .true.` 时，城市斑块的 2 米湿度 `qref`（相对湿度）会在斑块面积聚合前统一换算为比湿，再回传 MPAS 转为 `q2` 混合比（含饱和分母保护）。
+- 在线初始化（`colm_initial_surface`，兼容 `DEF_SPLIT_SOILSNOW` 与 `DEF_USE_Dynamic_Lake`）使用发射率归一化的初始 `skintemp`；积分步内采用物理块体发射率 `1 - (1 - emg) * thermk^2`、夜间反照率保持以及与近地层方案一致的 `qsfc` 回写。
+
 在 CoLM 算例目录先准备可写的 `DEF_dir_output`，再运行：
 
 ```bash
@@ -611,9 +617,9 @@ CoLM 要求 MPAS 使用 Gregorian 历法和整秒时钟，近地层方案启用�
 - MPAS 的 `restart.2001-01-01_06.00.00.nc`。
 - CoLM 的 `restart/2001-001-21600/`。
 
-设置 `config_do_restart=.true.`，把 `config_start_time` 改为这对检查点的时刻。也可用 `config_start_time='file'` 读取正确的 `restart_timestamp`。按新起止时间继续提供 LBC 和海表数据。两种陆面方案分别保存并使用各自的重启文件。 [MPAS-CoLM 重启写出代码](../src/core_atmosphere/mpas_atm_core.F)
+设置 `config_do_restart=.true.`，把 `config_start_time` 改为这对检查点的时刻。也可用 `config_start_time='file'` 读取正确的 `restart_timestamp`。MPAS 的 `restart` 流已包含 `coszr` 和 `swdnb`，以保持辐射耦合重启状态完整；并且 `mpas_atm_core.F` 仅在本次重启文件实际写入成功后才更新 `restart_timestamp`（避免在 `clobber_mode="never_modify"` 等情况下因写入被拒而误推前时间戳）。按新起止时间继续提供 LBC 和海表数据。两种陆面方案分别保存并使用各自的重启文件。 [MPAS-CoLM 重启写出代码](../src/core_atmosphere/mpas_atm_core.F)
 
-做连续积分与续跑的同过程对照时，还要让检查点与长短波辐射等低频物理的更新周期对齐。MPAS 的辐射时钟按本次积分的起报时间计时。全球 30 分钟短跑专门将长波和短波间隔都设为 10 分钟，以便从 00:10 UTC 精确对照。保留默认 30 分钟辐射时，应在与其对齐的时刻续跑，例如 00:30 UTC，并相应延长试验终点。 [大气物理时钟初始化](../src/core_atmosphere/physics/mpas_atmphys_manager.F)
+做连续积分与续跑的同过程对照时，还要让检查点与长短波辐射等低频物理的更新周期对齐。MPAS 的辐射时钟与流输出周期默认以本次积分的起报时间计基准。全球 30 分钟短跑专门将长波和短波间隔都设为 10 分钟，以便从 00:10 UTC 精确对照。保留默认 30 分钟辐射时，应在与其对齐的时刻续跑，例如 00:30 UTC，并相应延长试验终点。在仓库 `examples/run_case.py` 与 `china10y` 工作流中，`diagnostics` 和 `output`（`history.*`）流显式把 `reference_time` 固定为整场试验最初的起报时间，防止使用自定义 `--checkpoint-days` 续跑后输出日期发生漂移。 [大气物理时钟初始化](../src/core_atmosphere/physics/mpas_atmphys_manager.F)
 
 ## 三个算例
 
@@ -653,7 +659,7 @@ bash "$long/run.sh" compare
 
 `mesh` 下载 UCAR 父网格并裁剪中国域。`download.sh 2001-01` 从公共 ARCO 下载首月区域 NetCDF 到 `data/arco/2001-01/raw/`。`atmos-input` 批量生成 `wps/`，再生成 `case7/mpas.init.nc` 和首月 `forcing/2001-01/`。`prepare` 继续逐月下载和制备，复用核对通过的月份。整段时次包括 14,609 份边界和 3,653 份海表，最后一份位于 `forcing/2011-01/`。气象字段、两个 WPS 前缀和按日期批转换示例见本手册的[下载和转换步骤](#从-google-arco-下载和转换)。
 
-陆面阶段生成实际使用的 `land/colm.nml`、地表参数和 CoLM 冷启动文件。`run/noah/` 与 `run/colm/` 分别保存大气输出和检查点。续跑以该组最后一个完整检查点为起点，例如 `bash "$long/run.sh" resume --scheme colm --restart-at 2001-01-31T00:00:00`。CoLM 续跑还需同一时刻的陆面状态。两个作业都结束后，`compare` 写 `comparison-monthly.csv`，保存两个方案的月统计量及差值。 [完整命令、产物及校验方法](../examples/cases/china10y/README.md)
+陆面阶段生成实际使用的 `land/colm.nml`、地表参数和 CoLM 冷启动文件。`run/noah/` 与 `run/colm/` 分别保存大气输出和检查点。工作流会在 `<case>/<scheme>.active` 锁文件保护下操作运行目录（先加锁、再清理或归档）：若首次 `run` 在写出任何 `diag.*`/`history.*`/`restart.*` 文件之前失败（例如可执行文件路径错误），修正后可直接重跑 `run` 自动清理空残余目录重试；续跑时以该组最后一个完整检查点为起点，例如 `bash "$long/run.sh" resume --scheme colm --restart-at 2001-01-31T00:00:00`，并在归档后续输出至 `before-resume-*` 前核对 MPAS `restart` + `diag`（时间、格点数、`indexToCellID` 及必需变量）以及 CoLM `restart/const/` 与 `restart/YYYY-DDD-SSSSS/` 中每个非空 `landpatch` 分块的斑块数和必需变量。`diagnostics` 与 `history.*` 流的 `reference_time` 固定为初始起报时间，自定义 `--checkpoint-days` 续跑不会偏移输出日期。两个作业都结束后，`compare` 写 `comparison-monthly.csv`，保存两个方案的月统计量及差值。 [完整命令、产物及校验方法](../examples/cases/china10y/README.md)
 
 ## 输出检查和方案比较
 
@@ -673,3 +679,7 @@ bash "$long/run.sh" compare
 | CoLM 报 namelist、地表数据或重启缺失 | 核对两个目录 namelist 是否可读，以及 `DEF_dir_output`、`DEF_CASE_NAME`、`DEF_LC_YEAR` 和 UTC 时间戳是否一致。 |
 | CoLM 报陆地没有有效斑块 | 核对 MPAS 静态文件、陆海掩膜、区域 ID 映射及 CoLM 文件是否来自同一网格。检查像元间距和 CoLM 经纬度范围。 |
 | 两组结果出现输出冲突 | 将 Noah-MP 和 CoLM 的运行目录、日志、MPAS 检查点分别保留。需要多份 CoLM 分支试验时，为检查点配置独立输出目录。 |
+| 切换 `OPENMP` 开关或排查是否误用线程库 | 仓库已在 `colm/.bld/.build_flags` 跟踪编译选项，切换 `OPENMP=true/false` 会自动触发 CoLM 全量重编；可用 `ldd "$BIN/atmosphere_model" \| grep gomp` 核对最终可执行文件。 |
+| 重启文件已存在导致写入被拒 | 默认 `clobber_mode="never_modify"` 下遇到同名旧重启文件会拒绝覆盖，此时程序会跳过更新 `restart_timestamp`；续跑或复算前应先归档或清理目标目录内的旧重启文件。 |
+| 异常中断后残留 `<scheme>.active` 锁文件 | 先查看锁文件中的主机名和 PID 确认对应作业确已退出，再将其改名或移走后重试 `run` 或 `resume`。 |
+| 十年算例首次 `run` 失败后重试报错 | 若失败前尚未生成任何 `diag.*.nc`、`history.*.nc` 或 `restart.*.nc`，可直接重跑 `run.sh run` 自动清理残余运行目录并重试，无需手动删除目录或走 `resume`。 |

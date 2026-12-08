@@ -51,7 +51,7 @@ export LD_LIBRARY_PATH="$MPAS_WORK/tools/metis/install/usr/lib/x86_64-linux-gnu:
 pnetcdf-config --version
 ```
 
-在源码目录编译初始化、双方案积分和两个陆面制备程序。开新终端时重新设置库路径和下文的环境变量，再提交作业。 [PnetCDF 发布档案](https://parallel-netcdf.github.io/wiki/Download.html)
+在源码目录编译初始化、双方案积分和两个陆面制备程序。`CORE=atmosphere COLM=1` 默认按 `OPENMP=false` 编译（如需启用可传 `OPENMP=true`），`colm/Makefile` 会通过 `colm/.bld/.build_flags` 自动跟踪编译与 OpenMP 选项并在切换时全量重编 CoLM 目标文件；若 NetCDF 头文件不在系统默认目录，编译 `mksrfdata.x` / `mkinidata.x` 时补充 `NETCDF_INC="${NETCDFF:-$NETCDF}/include"`。开新终端时重新设置库路径和下文的环境变量，再提交作业。 [PnetCDF 发布档案](https://parallel-netcdf.github.io/wiki/Download.html)
 
 ```bash
 cd "$MPAS_SRC"
@@ -216,7 +216,11 @@ nohup bash "$example/run.sh" run --scheme noah > "$case_dir/noah.log" 2>&1 </dev
 nohup bash "$example/run.sh" run --scheme colm > "$case_dir/colm.log" 2>&1 </dev/null &
 ```
 
-积分步长为 300 秒，侧边界每六小时更新，海表每日更新。大气诊断每六小时写一次，默认每 30 天写一对 MPAS/CoLM 检查点。两组分别保存在 `run/noah/`、`run/colm/`，CoLM 状态写入本算例 `land/china10y/restart/`。MPAS 的降水 bucket 关闭，以便对累计量做时间差。 `comparison-monthly.csv` 按区域内部陆地进行面积加权，比较月均 2 米气温、湿度、地表肤温和通量，以及月降水和径流增量。
+积分步长为 300 秒，侧边界每六小时更新，海表每日更新。大气诊断每六小时写一次，`diagnostics` 和 `output`（`history.*`）流均显式将 `reference_time` 固定为整场试验的初始起报时间，即使设置自定义 `--checkpoint-days` 续跑也不会漂移输出日期。默认每 30 天写一对 MPAS/CoLM 检查点。两组分别保存在 `run/noah/`、`run/colm/`，CoLM 状态写入本算例 `land/china10y/restart/`。MPAS 的降水 bucket 关闭，以便对累计量做时间差。 `comparison-monthly.csv` 按区域内部陆地进行面积加权，比较月均 2 米气温、湿度、地表肤温和通量，以及月降水和径流增量。
+
+工作流会在操作运行目录前先取得 `$case_dir/<scheme>.active` 独占锁：
+- **首次运行失败重试**：如果首次 `run` 在写出任何 `diag.*.nc`、`history.*.nc` 或 `restart.*.nc` 之前退出（例如 `MPAS_ATM_EXE` 路径写错），修正后直接重跑 `run.sh run` 即可安全清理空/残余运行目录并重试。
+- **续跑前校验与归档**：`resume` 在将检查点之后的输出移入 `before-resume-*/` 前，会先校验目标检查点时刻的 MPAS `restart` 与 `diag`（时间戳、`nCells`、`indexToCellID` 和必需变量），并对 CoLM 核对 `restart/const/` 与 `restart/YYYY-DDD-SSSSS/` 中所有非空 `landpatch` 分块的斑块数及必需状态变量。
 
 中断后先检查各组日志与检查点。确认该组的 MPI 进程已停止，再给出 UTC 检查点。例如第一个默认检查点为 2001-01-31 00 UTC。CoLM 还须有同一时刻的 `restart/2001-031-00000/` 和 `restart/const/`。
 

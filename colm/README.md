@@ -4,7 +4,7 @@
 
 ## 源码来源
 
-这里的 CoLM Fortran 源码来自 CoLM-Desktop 提交 `4713abfc04cc17691e3a6777baf33d0fba85f97e` 的 `vendor/CoLM202X`。该项目的 `vendor/PROVENANCE.md` 记录上游版本及修改来源。本构建使用非结构网格、分组 MPI 和柱水文，关闭河道路由。[CoLM 上游项目](https://github.com/CoLM-SYSU/CoLM)
+这里的 CoLM Fortran 源码最初引入自 CoLM-Desktop 提交 `4713abfc04cc17691e3a6777baf33d0fba85f97e` 的 `vendor/CoLM202X`，后续已同步至 CoLM-Desktop 提交 `ff7bd193`（涵盖 `HEIGHT_mode='absolute'`、夜间反照率保持、物理块体发射率、发射率归一化初始肤温、城市 `qref` 转比湿及 `q2`/`qsfc` 一致回写、静态湿地径流、`WATER_2014`/`WATER_VSF` 均传 `defer_surface_ice_overflow = (patchtype == 0)`，以及 `OPENMP` 编译选项跟踪）。上游版本及修改来源见 CoLM-Desktop 的 `vendor/PROVENANCE.md`。本构建使用非结构网格、分组 MPI 和柱水文，关闭河道路由。[CoLM 上游项目](https://github.com/CoLM-SYSU/CoLM)
 
 - [`mpas_colm_land.F90`](mpas_colm_land.F90)读取陆面斑块、CoLM namelist 与初始或重启状态。
 - [`mpas_colm_exchange.F90`](mpas_colm_exchange.F90)按 MPAS 格点 ID 下发大气强迫，调用 `CoLMDRIVER`，再按斑块面积回传通量。
@@ -20,5 +20,6 @@
 | 美国本土，120 公里 | 2,971 个大气格点，1,250 个陆地格点。16 个 MPI 进程下，两组使用同一套 ARCO ERA5 输入完成 12 小时积分。从第 6 小时续跑后，九项诊断通过一致性检查。 |
 | 全球 x1.2562，完整陆海掩膜，30 分钟 | 辐射每 10 分钟计算一次。33 个 MPI 进程下，两组连续积分并从第 10 分钟续跑，九项末时诊断通过一致性检查。 |
 | 全球 x1.2562，完整陆海掩膜 | 660 个陆地格点匹配 CoLM 斑块。tms17l 上两组完成 24 小时积分。CoLM 从第 12 小时续跑，12 项地表诊断在第 24 小时逐值相同。记录在 `/tera11/zhwei/mpas-colm-work/run/full-land-v1/verify.log`。 |
+| 中国十年（2001–2010），120 公里 | 3,397 个大气格点，两组各 16 个 MPI 进程在 `tms17l` 运行中（`vanGenuchten_Mualem_SOIL_MODEL` / `WATER_VSF`，30 天配对检查点与重启写出已验证，全十年完成待验收）。 |
 
 在线 CoLM 的真实土壤剖面保存在 CoLM 的状态文件中。MPAS 通用四层土壤输出尚未映射到 CoLM 土层。当前 MPI 交换在各进程上使用全域格点缓冲区，扩大网格或增加进程前，应在目标网格测量内存和步速。
