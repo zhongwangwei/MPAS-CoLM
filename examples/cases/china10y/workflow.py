@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -59,13 +60,89 @@ def make_mesh(ctx):
     mpas.make_mesh(ctx)
 
 
-def verify_record(path, date, cells):
+def verify_record(path, date, cells, *, cell_ids=None, required_vars=()):
+    import numpy as np
     from netCDF4 import Dataset, chartostring
 
     with Dataset(mpas.require(path)) as ds:
         times = [str(t).strip() for t in chartostring(ds["xtime"][:])]
         if times != [date.strftime(mpas.STAMP)] or len(ds.dimensions["nCells"]) != cells:
             raise ValueError(f"Unexpected time or mesh in {path}")
+        missing = [name for name in required_vars if name not in ds.variables]
+        if missing:
+            raise ValueError(f"Missing required variables {missing} in {path}")
+        if cell_ids is not None and "indexToCellID" in ds.variables:
+            if not np.array_equal(np.asarray(ds["indexToCellID"][:]), cell_ids):
+                raise ValueError(f"Mismatched indexToCellID in {path}")
+
+
+def verify_colm_checkpoint(ctx, instant):
+    from netCDF4 import Dataset
+
+    state = ctx.root / "land" / ctx.land_name / "restart"
+    stamp = mpas.co_date(instant)
+    const_dir = state / "const"
+    date_dir = state / stamp
+    if not const_dir.is_dir() or not date_dir.is_dir():
+        raise FileNotFoundError(f"CoLM restart is missing for {instant.isoformat()}")
+
+    nml = ctx.root / "land/colm.nml"
+    lc_year = None
+    if nml.is_file():
+        match = re.search(r"(?im)^\s*DEF_LC_YEAR\s*=\s*(\d+)", nml.read_text())
+        if match:
+            lc_year = int(match[1])
+    if lc_year is None:
+        lc_year = getattr(ctx, "year", None) or ctx.start.year
+    cyear = f"{int(lc_year):04d}"
+
+    landpatch_dir = ctx.root / "land" / ctx.land_name / "landdata/landpatch" / cyear
+    if not landpatch_dir.is_dir():
+        raise FileNotFoundError(f"CoLM landpatch directory is missing: {landpatch_dir}")
+    landpatch_files = sorted(
+        path for path in landpatch_dir.iterdir() if path.is_file() and re.fullmatch(r"landpatch(_.+)?\.nc", path.name)
+    )
+    if not landpatch_files:
+        raise FileNotFoundError(f"CoLM landpatch NetCDF files are missing in {landpatch_dir}")
+
+    expected_blocks = {}
+    for path in landpatch_files:
+        suffix = path.stem[len("landpatch"):]
+        with Dataset(mpas.require(path)) as ds:
+            if "landpatch" not in ds.dimensions:
+                raise ValueError(f"Missing landpatch dimension in {path}")
+            count = len(ds.dimensions["landpatch"])
+            if count > 0:
+                expected_blocks[suffix] = count
+    if not expected_blocks:
+        raise ValueError(f"No non-empty CoLM landpatch blocks in {landpatch_dir}")
+
+    for suffix, expected_n in expected_blocks.items():
+        const_path = const_dir / f"{ctx.land_name}_restart_const_lc{cyear}{suffix}.nc"
+        with Dataset(mpas.require(const_path)) as ds:
+            if "patch" not in ds.dimensions:
+                raise ValueError(f"Missing patch dimension in {const_path}")
+            if len(ds.dimensions["patch"]) != expected_n:
+                raise ValueError(
+                    f"Patch count mismatch in {const_path}: {len(ds.dimensions['patch'])} != {expected_n}"
+                )
+            missing = [name for name in ("patchtype", "patchclass") if name not in ds.variables]
+            if missing:
+                raise ValueError(f"Missing required variables {missing} in {const_path}")
+
+    required = ("t_grnd", "t_soisno", "wliq_soisno", "wice_soisno", "alb", "trad")
+    for suffix, expected_n in expected_blocks.items():
+        date_path = date_dir / f"{ctx.land_name}_restart_{stamp}_lc{cyear}{suffix}.nc"
+        with Dataset(mpas.require(date_path)) as ds:
+            if "patch" not in ds.dimensions:
+                raise ValueError(f"Missing patch dimension in {date_path}")
+            if len(ds.dimensions["patch"]) != expected_n:
+                raise ValueError(
+                    f"Patch count mismatch in {date_path}: {len(ds.dimensions['patch'])} != {expected_n}"
+                )
+            missing = [name for name in required if name not in ds.variables]
+            if missing:
+                raise ValueError(f"Missing required variables {missing} in {date_path}")
 
 
 def verify_month(directory, start, end, landmask):
@@ -130,14 +207,28 @@ def check_forcing(ctx):
 
 def archive_after_checkpoint(ctx, variant):
     """Keep pre-checkpoint samples and archive later output before continuing."""
+    import numpy as np
     from netCDF4 import Dataset
 
     run = ctx.root / "run" / variant
     checkpoint = ctx.checkpoint
     with Dataset(mpas.require(ctx.static)) as ds:
         cells = len(ds.dimensions["nCells"])
-    for prefix in ("restart", "diag"):
-        verify_record(run / f"{prefix}.{checkpoint.strftime(mpas.FILE_STAMP)}.nc", checkpoint, cells)
+        static_ids = np.asarray(ds["indexToCellID"][:])
+    restart_vars = ("xtime", "skintemp", "theta", "rho", "u")
+    if variant == "colm":
+        restart_vars += ("sfc_albedo", "sfc_emiss", "qsfc")
+    stamp = checkpoint.strftime(mpas.FILE_STAMP)
+    verify_record(run / f"restart.{stamp}.nc", checkpoint, cells, cell_ids=static_ids, required_vars=restart_vars)
+    verify_record(
+        run / f"diag.{stamp}.nc",
+        checkpoint,
+        cells,
+        cell_ids=static_ids,
+        required_vars=("xtime", "indexToCellID", *mpas.FIELDS),
+    )
+    if variant == "colm":
+        verify_colm_checkpoint(ctx, checkpoint)
     archive = Path(tempfile.mkdtemp(prefix="before-resume-", dir=run))
     pattern = re.compile(r"(?:diag|history|restart)\.(\d{4}-\d\d-\d\d_\d\d\.\d\d\.\d\d)\.nc$")
     for path in run.iterdir():
@@ -160,21 +251,23 @@ def archive_after_checkpoint(ctx, variant):
 def integrate(ctx, variants, resume=False):
     check_forcing(ctx)
     if "colm" in variants:
-        state = ctx.root / "land" / ctx.land_name / "restart"
-        instant = ctx.checkpoint if resume else ctx.start
-        if not (state / mpas.co_date(instant)).is_dir() or not (state / "const").is_dir():
-            raise FileNotFoundError(f"CoLM restart is missing for {instant.isoformat()}")
+        verify_colm_checkpoint(ctx, ctx.checkpoint if resume else ctx.start)
     for variant in variants:
         run = ctx.root / "run" / variant
-        # Hold the lock outside run/ so a concurrent wrapper cannot archive active output.
+        # Hold the lock outside run/ so a concurrent wrapper cannot clean or archive active output.
         pid_file = ctx.root / f"{variant}.active"
         with pid_file.open("x") as active:
             active.write(f"{os.uname().nodename} {os.getpid()}\n")
         try:
+            if not resume and run.exists():
+                has_outputs = any(
+                    any(run.glob(pattern)) for pattern in ("restart.*.nc", "diag.*.nc", "history.*.nc")
+                )
+                if has_outputs:
+                    raise FileExistsError(f"{run} exists with model output; use resume with a verified checkpoint")
+                shutil.rmtree(run)
             if resume:
                 archive_after_checkpoint(ctx, variant)
-            elif run.exists():
-                raise FileExistsError(f"{run} exists; use resume with a verified checkpoint")
             mpas.integrate(ctx, resume=resume, variants=(variant,), in_place=resume)
         finally:
             pid_file.unlink()

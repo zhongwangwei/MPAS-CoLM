@@ -324,13 +324,32 @@ def integrate(ctx, resume=False, *, variants=tuple(SCHEMES), in_place=False):
     physics_files = sorted({p for pattern in ("*TBL", "*DATA*") for p in tables.glob(pattern)})
     if not physics_files:
         raise FileNotFoundError(f"No MPAS physics tables in {tables}")
+    exe = require(path_env("MPAS_ATM_EXE", ctx.bin / "atmosphere_model"))
+    namelist_template = require(templates / "namelist.atmosphere")
+    streams_template = require(templates / "streams.atmosphere")
+    stream_lists = sorted(templates.glob("stream_list.atmosphere.*"))
+    if not stream_lists:
+        raise FileNotFoundError(f"No stream_list.atmosphere.* files in {templates}")
+    atmos_inputs = [require(path) for path in atmos_files(ctx)]
+    partition_file = require(ctx.partition)
     start = ctx.checkpoint if resume else ctx.start
+    if "colm" in variants:
+        require(ctx.root / "land/colm.nml")
+        if resume and not in_place:
+            (ctx.root / "land" / ctx.land_name / "landdata").resolve(strict=True)
+            for key in ("const", co_date(ctx.checkpoint)):
+                if not (ctx.root / "land" / ctx.land_name / "restart" / key).is_dir():
+                    raise FileNotFoundError(f"Missing CoLM restart directory: {key}")
+    if resume and not in_place:
+        for variant in variants:
+            require(ctx.root / "run" / variant / ("restart." + start.strftime(FILE_STAMP) + ".nc"))
+
     for variant in variants:
         lsm = SCHEMES[variant]
         directory = ctx.root / ("resume" if resume and not in_place else "run") / variant
         if not in_place:
             directory.mkdir(parents=True)
-            for path in (*atmos_files(ctx), *physics_files, ctx.partition):
+            for path in (*atmos_inputs, *physics_files, partition_file):
                 link(path, directory / path.name)
         if resume and not in_place:
             name = "restart." + start.strftime(FILE_STAMP) + ".nc"
@@ -357,7 +376,8 @@ def integrate(ctx, resume=False, *, variants=tuple(SCHEMES), in_place=False):
                 source = directory / "colm.nml"
                 source.write_text(coupled_restart(ctx, directory))
             options["physics"]["config_colm_namelist"] = fstr(require(source))
-        (directory / "namelist.atmosphere").write_text(namelist(options, require(templates / "namelist.atmosphere").read_text()))
+        (directory / "namelist.atmosphere").write_text(namelist(options, namelist_template.read_text()))
+        start_ref = ctx.start.strftime(STAMP)
         write_streams(directory, "atmosphere", {
             "input": {"filename_template": "mpas.init.nc"},
             "lbc_in": {"filename_template": LBC, "input_interval": "06:00:00" if ctx.region else "none",
@@ -365,16 +385,16 @@ def integrate(ctx, resume=False, *, variants=tuple(SCHEMES), in_place=False):
             "surface": {"filename_template": "sst.$Y-$M-$D.nc" if daily_surface else "sfc_update.nc",
                         "input_interval": "1_00:00:00" if ctx.region else "none",
                         "filename_interval": "input_interval" if daily_surface else "none"},
-            "diagnostics": {"output_interval": ctx.diagnostics_interval},
+            "diagnostics": {"output_interval": ctx.diagnostics_interval, "reference_time": start_ref},
             "restart": {"filename_template": RESTART, "output_interval": ctx.restart_interval},
-            "output": {"output_interval": ctx.history_interval},
-        }, template=require(templates / "streams.atmosphere"))
-        for path in templates.glob("stream_list.atmosphere.*"):
+            "output": {"output_interval": ctx.history_interval, "reference_time": start_ref},
+        }, template=streams_template)
+        for path in stream_lists:
             shutil.copyfile(path, directory / path.name)
         field_list = directory / "stream_list.atmosphere.diagnostics"
         fields = require(field_list).read_text().split()
         field_list.write_text("\n".join(dict.fromkeys((*fields, "indexToCellID", *FIELDS))) + "\n")
-        mpi(path_env("MPAS_ATM_EXE", ctx.bin / "atmosphere_model"), ctx.ranks, directory, "stdout.log")
+        mpi(exe, ctx.ranks, directory, "stdout.log")
         require(directory / ("diag." + ctx.stop.strftime(FILE_STAMP) + ".nc"))
 
 
