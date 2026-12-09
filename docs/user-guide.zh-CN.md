@@ -393,7 +393,7 @@ gpmetis mesh.graph.info 16
 test -s mesh.graph.info.part.16
 ```
 
-在 MPAS namelist 的 `&decomposition` 组设置 `config_block_decomp_file_prefix = 'mesh.graph.info.part.'`，运行 16 个进程时程序读取 `mesh.graph.info.part.16`。按实际进程数生成分区文件。预处理用 1 个进程时可采用默认单进程分解。耦合积分采用默认进程分解、每进程一个 block，分组 MPI 至少使用 3 个进程。 [MPAS-Limited-Area](https://github.com/MPAS-Dev/MPAS-Limited-Area)
+在 MPAS namelist 的 `&decomposition` 组设置 `config_block_decomp_file_prefix = 'mesh.graph.info.part.'`，运行 16 个进程时程序读取 `mesh.graph.info.part.16`。按实际进程数生成分区文件。预处理用 1 个进程时可采用默认单进程分解。耦合积分采用默认进程分解、每进程一个 block；在当前启用的扁平 SPMD（`FLAT_SPMD`）模式下，所有 MPI 进程都同时参与大气和 CoLM 陆面计算，不再单独划分 Master/IO 进程，支持任意进程数（`>= 1`）。 [MPAS-Limited-Area](https://github.com/MPAS-Dev/MPAS-Limited-Area)
 
 ### 生成大气初值、LBC 和海表更新
 
@@ -515,7 +515,7 @@ PY
     DEF_USE_LCT = .true.
     DEF_USE_PFT = .false.
     DEF_USE_PC = .false.
-    DEF_PIO_groupsize = 4
+    DEF_PIO_groupsize = 4    ! FLAT_SPMD 下保留以兼容 namelist，运行时忽略
 
     DEF_simulation_time%greenwich = .true.
     DEF_simulation_time%start_year = 2001

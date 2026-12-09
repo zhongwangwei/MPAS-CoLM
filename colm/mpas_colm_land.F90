@@ -60,7 +60,7 @@ contains
 #ifndef FLAT_SPMD
       if (p_np_glb < 3) call CoLM_stop('MPAS-CoLM requires at least three ranks for grouped CoLM I/O.')
 #else
-      if (p_np_glb /= 1) call CoLM_stop('Flat CoLM I/O supports a single rank.')
+      if (p_np_glb < 1) call CoLM_stop('MPAS-CoLM requires at least one rank for flat CoLM SPMD.')
 #endif
       call ncio_initialize()
       call read_namelist(namelist_path)

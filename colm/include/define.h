@@ -28,9 +28,12 @@
 
 ! 4. If defined, MPI parallelization is enabled.
 #define  USEMPI
+!    Flat SPMD: every MPI rank participates in computation (no separate Master/IO/Worker split).
+#define  FLAT_SPMD
 !    Conflict: not used when defined SingPoint.
 #if (defined SinglePoint)
 #undef USEMPI
+#undef FLAT_SPMD
 #endif
 
 ! 5. Hydrological process options.

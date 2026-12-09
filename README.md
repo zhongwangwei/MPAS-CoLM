@@ -143,6 +143,7 @@ ls -ld "$case_dir/land/china120"/{landdata,restart/const,restart/2001-001-00000}
 把这两行合并到已有的 `&physics` 组。用 `mpiexec -n 4 /absolute/path/to/atmosphere_model` 启动时，算例还需要对应的 4 进程 MPAS 分区文件。切换为 `sf_noahmp` 后，大气输入可以复用，Noah-MP 无需 CoLM 的陆面文件。
 
 在线耦合与重启约定：
+- CoLM 启用多核扁平 SPMD（`FLAT_SPMD`）构建：所有 MPI 进程都参与陆面斑块计算，不再单独划分 Master/IO/Worker 角色，支持任意进程数（`N >= 1`），且与原有按分块组织的 `landdata`/`restart` 文件格式完全兼容。
 - CoLM 在线阶段固定采用 `HEIGHT_mode = 'absolute'`（读取 MPAS 底层强迫高度），使用物理块体发射率 `1 - (1 - emg) * thermk^2`、夜间反照率保持、与近地层方案一致的 `qsfc` 回写；启用 `DEF_URBAN_RUN` 时在斑块聚合前将城市 `qref`（相对湿度）统一转为比湿并防饱和溢出，保证 MPAS `q2` 正确。
 - 默认 `vanGenuchten_Mualem_SOIL_MODEL` 自动启用 `DEF_USE_VariablySaturatedFlow`（`WATER_VSF`）；`WATER_2014` 与 `WATER_VSF` 均传入 `defer_surface_ice_overflow = (patchtype == 0)` 处理冬季表层凝霜孔隙溢出。
 - MPAS `restart` 流包含 `coszr` 与 `swdnb` 以保持辐射耦合重启一致，且仅在重启文件写入成功后才更新 `restart_timestamp`。
