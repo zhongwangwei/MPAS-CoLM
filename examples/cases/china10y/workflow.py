@@ -88,10 +88,17 @@ def verify_colm_checkpoint(ctx, instant):
 
     nml = ctx.root / "land/colm.nml"
     lc_year = None
+    use_riverlake = True
     if nml.is_file():
-        match = re.search(r"(?im)^\s*DEF_LC_YEAR\s*=\s*(\d+)", nml.read_text())
+        nml_text = nml.read_text()
+        match = re.search(r"(?im)^\s*DEF_LC_YEAR\s*=\s*(\d+)", nml_text)
         if match:
             lc_year = int(match[1])
+        river_match = re.search(r"(?im)^\s*DEF_USE_GridRiverLakeFlow\s*=\s*\.(true|t|false|f)\.", nml_text)
+        if river_match:
+            use_riverlake = river_match[1].lower().startswith("t")
+    else:
+        use_riverlake = False
     if lc_year is None:
         lc_year = getattr(ctx, "year", None) or ctx.start.year
     cyear = f"{int(lc_year):04d}"
@@ -143,6 +150,19 @@ def verify_colm_checkpoint(ctx, instant):
             missing = [name for name in required if name not in ds.variables]
             if missing:
                 raise ValueError(f"Missing required variables {missing} in {date_path}")
+
+    if use_riverlake:
+        import numpy as np
+
+        river_path = date_dir / f"{ctx.land_name}_restart_gridriver_{stamp}_lc{cyear}.nc"
+        with Dataset(mpas.require(river_path)) as ds:
+            if "gridriver_restart_complete" in ds.variables:
+                complete = int(np.asarray(ds["gridriver_restart_complete"][:]).item())
+                if complete != 1:
+                    raise ValueError(f"Incomplete GridRiverLake restart in {river_path}: complete={complete}")
+            missing = [name for name in ("wdsrf_ucat", "veloc_riv") if name not in ds.variables]
+            if missing:
+                raise ValueError(f"Missing required variables {missing} in {river_path}")
 
 
 def verify_month(directory, start, end, landmask):

@@ -53,7 +53,7 @@
 ! 6. If defined, CaMa-Flood model will be used.
 #undef CaMa_Flood
 
-#undef GridRiverLakeFlow
+#define GridRiverLakeFlow
 !    Conflicts :
 #if (defined CATCHMENT || defined SinglePoint)
 #undef GridRiverLakeFlow

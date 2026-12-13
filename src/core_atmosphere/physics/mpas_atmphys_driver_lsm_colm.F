@@ -71,8 +71,8 @@ contains
 #else
       comm = dminfo%comm
 #endif
-      call colm_land_init(trim(namelist_path),comm,current_date)
       call mpas_pool_get_dimension(mesh,'nCellsSolve',nCellsSolve)
+      call mpas_pool_get_array(mesh,'indexToCellID',ids)
       call mpas_pool_get_array(sfc_input,'xland',xland)
       call mpas_pool_get_array(sfc_input,'xice',xice)
       call mpas_pool_get_array(sfc_input,'sfc_albbck',albbck)
@@ -80,8 +80,8 @@ contains
       n = nCellsSolve
       allocate(land(n))
       land = xland(1:n) <= 1.5_RKIND .and. xice(1:n) < xice_threshold
+      call colm_land_init(trim(namelist_path),comm,current_date,ids(1:n),land)
       if (.not. do_restart) then
-         call mpas_pool_get_array(mesh,'indexToCellID',ids)
          call mpas_pool_get_array(sfc_input,'skintemp',tsk)
          call mpas_pool_get_array(sfc_input,'snow',snow)
          call mpas_pool_get_array(sfc_input,'snowh',snowh)

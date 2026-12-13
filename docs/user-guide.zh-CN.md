@@ -540,13 +540,17 @@ PY
 /
 ```
 
-这里采用 CoLM 自身的冷启动土壤和雪状态，MPAS Noah-MP 的初始土壤状态来自大气预处理。若比较长时陆面反馈，应记录初始化差异并单独检查初期过渡段。耦合版要求河道路由、BGC、灌溉、动态土地利用变化、物质输运、强迫降尺度、外部臭氧或气溶胶、卫星发射率、虚拟 WMO 斑块和离线基流优化处于关闭状态。从已验证的 LCT 配置起步时，保持其余可选功能的默认关闭设置。 [在线初始化检查](../colm/mpas_colm_land.F90)
+这里采用 CoLM 自身的冷启动土壤和雪状态，MPAS Noah-MP 的初始土壤状态来自大气预处理。若比较长时陆面反馈，应记录初始化差异并单独检查初期过渡段。耦合版要求 BGC、灌溉、动态土地利用变化、物质输运、强迫降尺度、外部臭氧或气溶胶、卫星发射率、虚拟 WMO 斑块和离线基流优化处于关闭状态；`GridRiverLakeFlow` 河道路由已接入（默认 `DEF_USE_GridRiverLakeFlow = .true.`，上面不含河网的基准示例算例脚本显式设为 `.false.`）。从已验证的 LCT 配置起步时，保持其余可选功能的默认关闭设置。[在线初始化检查](../colm/mpas_colm_land.F90)
 
 在线耦合与水热过程细节：
 - `mpas_colm_land.F90` 在初始化时自动设置 `HEIGHT_mode = 'absolute'`，与 MPAS 底层实际高度一致。
 - 默认 `vanGenuchten_Mualem_SOIL_MODEL` 会自动启用 `DEF_USE_VariablySaturatedFlow` 并走 `WATER_VSF` 水文分支；`WATER_2014` 与 `WATER_VSF` 在 `CoLMMAIN.F90` 中均传入 `defer_surface_ice_overflow = (patchtype == 0)`，并已修正静态湿地径流。
 - 当开启 `DEF_URBAN_RUN = .true.` 时，城市斑块的 2 米湿度 `qref`（相对湿度）会在斑块面积聚合前统一换算为比湿，再回传 MPAS 转为 `q2` 混合比（含饱和分母保护）。
 - 在线初始化（`colm_initial_surface`，兼容 `DEF_SPLIT_SOILSNOW` 与 `DEF_USE_Dynamic_Lake`）使用发射率归一化的初始 `skintemp`；积分步内采用物理块体发射率 `1 - (1 - emg) * thermk^2`、夜间反照率保持以及与近地层方案一致的 `qsfc` 回写。
+- **单元河湖汇流（`GridRiverLakeFlow`）**：编译期已启用 `#define GridRiverLakeFlow`，运行期默认 `DEF_USE_GridRiverLakeFlow = .true.`（与上游 CoLM 一致；若不开启河道路由，需在 `colm.nml` 中显式设 `DEF_USE_GridRiverLakeFlow = .false.`）。开启在线河湖汇流时配置：
+  - 必需项：`DEF_USE_GridRiverLakeFlow = .true.`、`DEF_UnitCatchment_file = '/path/to/unitcatchment.nc'`；区域裁剪算例可设 `DEF_UnitCatchment_regional = .true.`。
+  - 可选项：`DEF_GridRiverLake_FloodFeedback`（洪水淹没双向反馈至陆面蒸发与下渗，开启时会自动将 `DEF_Runoff_SCHEME` 设为 `0`）、`DEF_Reservoir_Method` 与 `DEF_ReservoirPara_file`（水库调度）、`DEF_USE_LEVEE`（堤防）、`DEF_USE_BIFURCATION`（分汊）、`DEF_GRIDBASED_ROUTING_MAX_DT`（最大汇流步长，默认 3600 s）。
+  - 输出与重启：由 `DEF_HIST_FREQ`（`TIMESTEP`/`HOURLY`/`DAILY`/`MONTHLY`/`YEARLY`/`none`）和 `DEF_HIST_groupby`（`DAY`/`MONTH`/`YEAR`）控制向 `DEF_dir_history` 写出 `<DEF_CASE_NAME>_hist_unitcat_<cdate>.nc`；需先用含相同河网开关的 `colm.nml` 运行 `mkinidata.x` 生成初始 `<DEF_CASE_NAME>_restart_gridriver_<date>_lc<year>.nc`，在线运行写 MPAS/CoLM 检查点时也会同步写出并校验该河网重启文件。
 
 在 CoLM 算例目录先准备可写的 `DEF_dir_output`，再运行：
 

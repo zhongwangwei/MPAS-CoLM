@@ -1,10 +1,13 @@
+#include <define.h>
+
 module mpas_colm_exchange
    use mpi
    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
    use MOD_Precision, only: r8
    use MOD_Const_Physical, only: rgas, stefnc, vonkar
    use MOD_Const_LC, only: URBAN
-   use MOD_Namelist, only: DEF_URBAN_RUN, DEF_USE_PFT, DEF_USE_PC, DEF_SPLIT_SOILSNOW, DEF_USE_Dynamic_Lake
+   use MOD_Namelist, only: DEF_URBAN_RUN, DEF_USE_PFT, DEF_USE_PC, DEF_SPLIT_SOILSNOW, &
+                           DEF_USE_Dynamic_Lake, DEF_USE_GridRiverLakeFlow
    use MOD_Vars_Global, only: spval, maxsnl
    use MOD_Vars_TimeInvariants, only: patchclass, patchtype
    use MOD_LandPFT, only: patch_pft_s, patch_pft_e
@@ -19,7 +22,11 @@ module mpas_colm_exchange
    use MOD_Vars_PFTimeVariables, only: thermk_p, tleaf_p
    use MOD_TimeManager, only: adj2end
    use MOD_MT_Vars, only: mt_reset_rnof_step
-   use mpas_colm_land, only: colm_patch_cell, colm_patch_area, colm_land_prepare_step
+#ifdef GridRiverLakeFlow
+   use MOD_Grid_RiverLakeFlow, only: grid_riverlake_flow
+#endif
+   use mpas_colm_land, only: colm_patch_cell, colm_patch_area, colm_land_prepare_step, &
+                             colm_land_river_history
    implicit none
    private
    public :: colm_initial_surface, colm_step
@@ -317,6 +324,12 @@ contains
          oroflag = 1._r8
          call CoLMDRIVER(driver_date, dt, update_lai, .true., .false., oroflag)
       end if
+#ifdef GridRiverLakeFlow
+      if (DEF_USE_GridRiverLakeFlow) then
+         call grid_riverlake_flow(driver_date(1), dt)
+         call colm_land_river_history(driver_date, dt)
+      end if
+#endif
 
       flux = 0._r8
       do patch = 1, size(colm_patch_cell)

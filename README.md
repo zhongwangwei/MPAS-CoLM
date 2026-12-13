@@ -146,6 +146,7 @@ ls -ld "$case_dir/land/china120"/{landdata,restart/const,restart/2001-001-00000}
 - CoLM 启用多核扁平 SPMD（`FLAT_SPMD`）构建：所有 MPI 进程都参与陆面斑块计算，不再单独划分 Master/IO/Worker 角色，支持任意进程数（`N >= 1`），且与原有按分块组织的 `landdata`/`restart` 文件格式完全兼容。
 - CoLM 在线阶段固定采用 `HEIGHT_mode = 'absolute'`（读取 MPAS 底层强迫高度），使用物理块体发射率 `1 - (1 - emg) * thermk^2`、夜间反照率保持、与近地层方案一致的 `qsfc` 回写；启用 `DEF_URBAN_RUN` 时在斑块聚合前将城市 `qref`（相对湿度）统一转为比湿并防饱和溢出，保证 MPAS `q2` 正确。
 - 默认 `vanGenuchten_Mualem_SOIL_MODEL` 自动启用 `DEF_USE_VariablySaturatedFlow`（`WATER_VSF`）；`WATER_2014` 与 `WATER_VSF` 均传入 `defer_surface_ice_overflow = (patchtype == 0)` 处理冬季表层凝霜孔隙溢出。
+- 河湖耦合（`GridRiverLakeFlow`）已编入并默认开启（`DEF_USE_GridRiverLakeFlow = .true.`），提供 `DEF_UnitCatchment_file` 并用 `mkinidata.x` 预置初始 `_restart_gridriver_*.nc` 即可运行单元汇流、可选洪水双向反馈（`DEF_GridRiverLake_FloodFeedback`）、水库（`DEF_Reservoir_Method`）、堤防（`DEF_USE_LEVEE`）、分汊（`DEF_USE_BIFURCATION`）、区域裁剪（`DEF_UnitCatchment_regional`）以及 `<casename>_hist_unitcat_*.nc` 河道历史与同步重启输出；若仅运行陆面柱水文，需显式设置 `DEF_USE_GridRiverLakeFlow = .false.`。
 - MPAS `restart` 流包含 `coszr` 与 `swdnb` 以保持辐射耦合重启一致，且仅在重启文件写入成功后才更新 `restart_timestamp`。
 
 ## 源码入口

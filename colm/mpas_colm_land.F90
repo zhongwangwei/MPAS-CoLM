@@ -2,12 +2,14 @@
 
 module mpas_colm_land
 
+   use mpi
    use MOD_Precision, only: r8
-   use MOD_SPMD_Task, only: spmd_init, spmd_exit, CoLM_stop, p_is_worker, p_np_glb
+   use MOD_SPMD_Task, only: spmd_init, spmd_exit, CoLM_stop, p_is_worker, p_np_glb, p_comm_glb
    use MOD_NetCDFSerial, only: ncio_initialize
    use MOD_Namelist, only: read_namelist, DEF_CASE_NAME, DEF_LC_YEAR, DEF_dir_landdata, &
-      DEF_dir_restart, DEF_simulation_time, DEF_use_pft, DEF_use_pc, DEF_urban_run, &
-      DEF_use_lulcc, DEF_use_bgc, DEF_use_irrigation, DEF_use_gridriverlakeflow, &
+      DEF_dir_restart, DEF_dir_history, DEF_simulation_time, DEF_use_pft, DEF_use_pc, DEF_urban_run, &
+      DEF_use_lulcc, DEF_use_bgc, DEF_use_irrigation, DEF_use_gridriverlakeflow, DEF_Reservoir_Method, &
+      DEF_HIST_FREQ, DEF_HIST_groupby, &
       DEF_use_forcing_downscaling, DEF_use_forcing_downscaling_simple, &
       DEF_use_ozonestress, DEF_use_ozonedata, DEF_use_satelliteemissivity, DEF_aerosol_readin, &
       DEF_use_snicar, DEF_file_snowoptics, DEF_file_snowaging, DEF_lai_monthly, &
@@ -35,26 +37,39 @@ module mpas_colm_land
    use MOD_Vars_1DForcing, only: allocate_1d_forcing, deallocate_1d_forcing, forc_aerdep
    use MOD_Vars_1DFluxes, only: allocate_1d_fluxes, deallocate_1d_fluxes
    use MOD_Forcing, only: forcmask_pch
-   use MOD_TimeManager, only: initimetype, julian2monthday
+   use MOD_TimeManager, only: initimetype, julian2monthday, isendofhour, isendofday, isendofmonth, isendofyear
    use MOD_LAIReadin, only: lai_readin
    use MOD_Urban_LAIReadin, only: urbanlai_readin
    use MOD_SnowSnicar, only: snowoptics_init, snowage_init
    use MOD_UserSpecifiedForcing, only: HEIGHT_mode
+#ifdef GridRiverLakeFlow
+   use MOD_Grid_RiverLakeNetwork, only: build_riverlake_network
+   use MOD_Grid_Reservoir, only: reservoir_init
+   use MOD_Grid_RiverLakeHist, only: hist_grid_riverlake_init, hist_grid_riverlake_out, &
+      hist_grid_riverlake_final, flush_acc_fluxes_riverlake
+   use MOD_Grid_RiverLakeFlow, only: grid_riverlake_flow_init, allocate_flood_patch, &
+      grid_riverlake_flow_final, flood_depth_patch, flood_fraction_patch, &
+      flood_evap_patch, flood_infil_patch
+#endif
 
    implicit none
    private
 
-   public :: colm_land_init, colm_land_prepare_step, colm_land_restart, colm_land_finalize
+   public :: colm_land_init, colm_land_prepare_step, colm_land_river_history, &
+      colm_land_restart, colm_land_finalize
    integer, allocatable, public :: colm_patch_cell(:)
    real(r8), allocatable, public :: colm_patch_area(:) ! km^2
    integer :: previous_date(3)
+   character(len=256) :: river_hist_file_last = ''
 
 contains
 
-   subroutine colm_land_init(namelist_path, comm, date)
+   subroutine colm_land_init(namelist_path, comm, date, ids, land)
       character(len=*), intent(in) :: namelist_path
-      integer, intent(in) :: comm, date(3)
-      integer :: month, mday, patch, element, ipixel, ilat, ilon
+      integer, intent(in) :: comm, date(3), ids(:)
+      logical, intent(in) :: land(:)
+      integer :: month, mday, patch, element, ipixel, ilat, ilon, i, n, ierr
+      integer, allocatable :: active(:)
 
       call spmd_init(comm)
 #ifndef FLAT_SPMD
@@ -66,10 +81,14 @@ contains
       call read_namelist(namelist_path)
       call mt_read_namelist(namelist_path)
       if (.not. DEF_simulation_time%greenwich) call CoLM_stop('MPAS-CoLM requires a UTC calendar.')
-      if (DEF_use_lulcc .or. DEF_use_bgc .or. DEF_use_irrigation .or. DEF_use_gridriverlakeflow .or. &
+      if (DEF_use_lulcc .or. DEF_use_bgc .or. DEF_use_irrigation .or. &
           DEF_use_forcing_downscaling .or. DEF_use_forcing_downscaling_simple .or. mt_any_enabled()) then
-         call CoLM_stop('MPAS-CoLM requires LULCC, BGC, irrigation, routing, downscaling and material transport off.')
+         call CoLM_stop('MPAS-CoLM requires LULCC, BGC, irrigation, downscaling and material transport off.')
       end if
+#ifndef GridRiverLakeFlow
+      if (DEF_use_gridriverlakeflow) &
+         call CoLM_stop('MPAS-CoLM: DEF_USE_GridRiverLakeFlow = .true. requires #define GridRiverLakeFlow.')
+#endif
       if (DEF_use_ozonestress .or. DEF_use_ozonedata .or. DEF_use_satelliteemissivity .or. DEF_aerosol_readin) then
          call CoLM_stop('MPAS-CoLM requires ozone, satellite emissivity and aerosol deposition inputs off.')
       end if
@@ -96,6 +115,12 @@ contains
       end if
 #ifdef UNSTRUCTURED
       call elm_vector_init()
+#endif
+#ifdef GridRiverLakeFlow
+      if (DEF_use_gridriverlakeflow) then
+         call build_riverlake_network()
+         if (DEF_Reservoir_Method > 0) call reservoir_init()
+      end if
 #endif
       if (.not. p_is_worker) numpatch = 0
 
@@ -135,6 +160,33 @@ contains
          if (landpatch%has_shared) colm_patch_area(patch) = colm_patch_area(patch) * landpatch%pctshared(patch)
          if (colm_patch_area(patch) <= 0._r8) call CoLM_stop('CoLM patch has no positive area.')
       end do
+
+      if (size(land) /= size(ids) .or. any(ids <= 0)) call CoLM_stop('MPAS-CoLM: invalid owned cell IDs')
+      n = 0
+      if (size(ids) > 0) n = maxval(ids)
+      call MPI_Allreduce(MPI_IN_PLACE, n, 1, MPI_INTEGER, MPI_MAX, p_comm_glb, ierr)
+      allocate(active(n), source=0)
+      do i = 1, size(ids)
+         if (land(i)) active(ids(i)) = 1
+      end do
+      call MPI_Allreduce(MPI_IN_PLACE, active, n, MPI_INTEGER, MPI_SUM, p_comm_glb, ierr)
+      if (any(active > 1)) call CoLM_stop('MPAS-CoLM: duplicate owned land cell ID')
+      do patch = 1, numpatch
+         if (colm_patch_cell(patch) <= 0) cycle
+         if (colm_patch_cell(patch) > n) call CoLM_stop('MPAS-CoLM: patch cell ID exceeds MPAS mesh')
+         if (active(colm_patch_cell(patch)) > 0) forcmask_pch(patch) = .true.
+      end do
+      deallocate(active)
+
+#ifdef GridRiverLakeFlow
+      if (DEF_use_gridriverlakeflow) then
+         call hist_grid_riverlake_init('UnitCat')
+         call grid_riverlake_flow_init(date(1), .false.)
+         river_hist_file_last = ''
+      else
+         call allocate_flood_patch()
+      end if
+#endif
       previous_date = date
    end subroutine colm_land_init
 
@@ -171,6 +223,73 @@ contains
       previous_date = date
    end subroutine colm_land_prepare_step
 
+   subroutine colm_land_river_history(driver_date, dt)
+      integer, intent(in) :: driver_date(3)
+      real(r8), intent(in) :: dt
+#ifdef GridRiverLakeFlow
+      character(len=32) :: freq_upper, groupby_upper
+      character(len=16) :: cdate
+      character(len=256) :: file_hist
+      integer :: month, mday
+      logical :: lwrite, is_first
+
+      if (.not. DEF_use_gridriverlakeflow) return
+
+      freq_upper = to_upper(trim(adjustl(DEF_HIST_FREQ)))
+      select case (trim(freq_upper))
+      case ('', 'NONE')
+         call flush_acc_fluxes_riverlake()
+         return
+      case ('TIMESTEP')
+         lwrite = .true.
+      case ('HOURLY')
+         lwrite = isendofhour(driver_date, dt)
+      case ('DAILY')
+         lwrite = isendofday(driver_date, dt)
+      case ('MONTHLY')
+         lwrite = isendofmonth(driver_date, dt)
+      case ('YEARLY')
+         lwrite = isendofyear(driver_date, dt)
+      case default
+         call CoLM_stop('MPAS-CoLM: unsupported DEF_HIST_FREQ for GridRiverLakeFlow: ' // trim(DEF_HIST_FREQ))
+      end select
+
+      if (.not. lwrite) return
+
+      call julian2monthday(driver_date(1), driver_date(2), month, mday)
+      groupby_upper = to_upper(trim(adjustl(DEF_HIST_groupby)))
+      select case (trim(groupby_upper))
+      case ('YEAR')
+         write(cdate, '(i4.4)') driver_date(1)
+      case ('DAY')
+         write(cdate, '(i4.4,"-",i2.2,"-",i2.2)') driver_date(1), month, mday
+      case ('MONTH')
+         write(cdate, '(i4.4,"-",i2.2)') driver_date(1), month
+      case default
+         call CoLM_stop('MPAS-CoLM: unsupported DEF_HIST_groupby for GridRiverLakeFlow: ' // trim(DEF_HIST_groupby))
+      end select
+
+      file_hist = trim(DEF_dir_history) // '/' // trim(DEF_CASE_NAME) // '_hist_' // trim(cdate) // '.nc'
+      is_first = (trim(file_hist) /= trim(river_hist_file_last))
+      call hist_grid_riverlake_out(file_hist, 'UnitCat', driver_date, 1, is_first)
+      river_hist_file_last = file_hist
+#endif
+   end subroutine colm_land_river_history
+
+   pure function to_upper(str) result(out)
+      character(len=*), intent(in) :: str
+      character(len=len(str)) :: out
+      integer :: i, code
+
+      out = str
+      do i = 1, len(str)
+         code = iachar(str(i:i))
+         if (code >= iachar('a') .and. code <= iachar('z')) then
+            out(i:i) = achar(code - 32)
+         end if
+      end do
+   end function to_upper
+
    subroutine colm_land_restart(date)
       integer, intent(in) :: date(3)
 #ifndef DYN_PHENOLOGY
@@ -184,6 +303,14 @@ contains
 
    subroutine colm_land_finalize()
       call mt_runtime_land_final()
+#ifdef GridRiverLakeFlow
+      if (DEF_use_gridriverlakeflow) then
+         call hist_grid_riverlake_final()
+         call grid_riverlake_flow_final()
+      else if (allocated(flood_depth_patch)) then
+         deallocate(flood_depth_patch, flood_fraction_patch, flood_evap_patch, flood_infil_patch)
+      end if
+#endif
       call deallocate_timeinvariants()
       call deallocate_timevariables()
       call deallocate_1d_forcing()

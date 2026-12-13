@@ -4,10 +4,10 @@
 
 ## 源码来源
 
-这里的 CoLM Fortran 源码最初引入自 CoLM-Desktop 提交 `4713abfc04cc17691e3a6777baf33d0fba85f97e` 的 `vendor/CoLM202X`，后续已同步至 CoLM-Desktop 提交 `ff7bd193`（涵盖 `HEIGHT_mode='absolute'`、夜间反照率保持、物理块体发射率、发射率归一化初始肤温、城市 `qref` 转比湿及 `q2`/`qsfc` 一致回写、静态湿地径流、`WATER_2014`/`WATER_VSF` 均传 `defer_surface_ice_overflow = (patchtype == 0)`，以及 `OPENMP` 编译选项跟踪）。上游版本及修改来源见 CoLM-Desktop 的 `vendor/PROVENANCE.md`。本构建使用非结构网格、扁平 SPMD（`FLAT_SPMD`，所有进程均参与陆面计算，支持任意进程数 `N >= 1`）和柱水文，关闭河道路由。[CoLM 上游项目](https://github.com/CoLM-SYSU/CoLM)
+这里的 CoLM Fortran 源码最初引入自 CoLM-Desktop 提交 `4713abfc04cc17691e3a6777baf33d0fba85f97e` 的 `vendor/CoLM202X`，后续已同步至 CoLM-Desktop 提交 `3ec0bca5`（涵盖 `HEIGHT_mode='absolute'`、夜间反照率保持、物理块体发射率、发射率归一化初始肤温、城市 `qref` 转比湿及 `q2`/`qsfc` 一致回写、静态湿地径流、`WATER_2014`/`WATER_VSF` 均传 `defer_surface_ice_overflow = (patchtype == 0)`、`FLAT_SPMD` 下 `MOD_MT_Rest`/`MOD_MT_Forcing` 串行读写与重启同步，以及 `OPENMP` 编译选项跟踪），并接入了单元河湖汇流模块 **`GridRiverLakeFlow`**（默认 `DEF_USE_GridRiverLakeFlow = .true.`，支持径流汇流、洪水双向反馈、水库/堤防/分汊、区域裁剪、单元河道历史输出 `*_hist_unitcat_*.nc` 与同步河网重启 `_restart_gridriver_*.nc`；不跑汇流时可设 `DEF_USE_GridRiverLakeFlow = .false.`）。上游版本及修改来源见 CoLM-Desktop 的 `vendor/PROVENANCE.md`。本构建使用非结构网格、扁平 SPMD（`FLAT_SPMD`，所有进程均参与陆面计算，支持任意进程数 `N >= 1`）和柱水文。[CoLM 上游项目](https://github.com/CoLM-SYSU/CoLM)
 
-- [`mpas_colm_land.F90`](mpas_colm_land.F90)读取陆面斑块、CoLM namelist 与初始或重启状态。
-- [`mpas_colm_exchange.F90`](mpas_colm_exchange.F90)按 MPAS 格点 ID 下发大气强迫，调用 `CoLMDRIVER`，再按斑块面积回传通量。
+- [`mpas_colm_land.F90`](mpas_colm_land.F90)读取陆面斑块、CoLM namelist 与初始/重启状态，并在启用 `DEF_USE_GridRiverLakeFlow` 时初始化河湖水网、洪水反馈与单元河道历史输出。
+- [`mpas_colm_exchange.F90`](mpas_colm_exchange.F90)按 MPAS 格点 ID 下发大气强迫，调用 `CoLMDRIVER`，再驱动 `grid_riverlake_flow` 与河道历史写出，并按斑块面积回传通量。
 - [`mpas_to_colm_mesh.py`](mpas_to_colm_mesh.py)生成全球球面 MPAS 网格与 CoLM 像元之间的映射。区域映射方法见[用户手册](../docs/user-guide.zh-CN.md#生成-colm-网格和陆面初值)。
 
 ## 验证范围

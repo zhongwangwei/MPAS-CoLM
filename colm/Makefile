@@ -487,6 +487,7 @@ $(OBJS_MAIN) : %.o : %.F90 ${HEADER} ${OBJS_SHARED} ${OBJS_BASIC}
 
 MOD_Urban_Thermal.o: MOD_Urban_Flux.o
 MOD_LeafTemperature.o MOD_LeafTemperaturePC.o: MOD_LeafInterception.o
+MOD_Thermal.o CoLMMAIN.o: $(CAMA_INTERFACE_OBJS)
 # The object lists are compiled in list order, and the material-transport
 # modules are listed after the host modules that use them.  These edges are
 # the ones make needs to build that chain out of order; each is a direct USE
