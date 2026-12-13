@@ -138,12 +138,12 @@ contains
       integer, pointer :: nCellsSolve, index_qv, ids(:)
       real(kind=RKIND), pointer :: zgrid(:,:), u(:,:), v(:,:), theta_m(:,:), scalars(:,:,:)
       real(kind=RKIND), pointer :: exner(:,:), pressure_b(:,:), pressure_p(:,:)
-      real(kind=RKIND), pointer :: psfc(:), swdown(:), lwdown(:), coszen(:), hpbl(:)
+      real(kind=RKIND), pointer :: psfc(:), swdown(:), swddir(:), swddif(:), lwdown(:), coszen(:), hpbl(:)
       real(kind=RKIND), pointer :: conv_precip(:), resolved_precip(:), co2
       real(kind=RKIND), pointer :: xland(:), xice(:), tsk(:), snow(:), snowh(:), snowc(:), albbck(:)
       real(kind=RKIND), pointer :: hfx(:), qfx(:), lh(:), albedo(:), emiss(:), znt(:), z0(:)
       real(kind=RKIND), pointer :: t2(:), q2(:), qsfc(:), grdflx(:), ust(:), sfcrunoff(:), udrunoff(:)
-      character(len=StrKIND), pointer :: convection, microphysics, surface_layer
+      character(len=StrKIND), pointer :: convection, microphysics, surface_layer, radt_sw_scheme
       real(kind=R8KIND), allocatable :: forcing(:,:), surface(:,:)
       logical, allocatable :: land(:)
       real(kind=R8KIND) :: height, qv, temperature
@@ -171,6 +171,11 @@ contains
       call mpas_pool_get_config(configs,'config_convection_scheme',convection)
       call mpas_pool_get_config(configs,'config_microp_scheme',microphysics)
       call mpas_pool_get_config(configs,'config_sfclayer_scheme',surface_layer)
+      call mpas_pool_get_config(configs,'config_radt_sw_scheme',radt_sw_scheme)
+      if (trim(radt_sw_scheme) == 'rrtmg_sw') then
+         call mpas_pool_get_array(diag_physics,'swddir',swddir)
+         call mpas_pool_get_array(diag_physics,'swddif',swddif)
+      end if
       if (convection /= 'off') call mpas_pool_get_array(diag_physics,'cuprec',conv_precip)
       if (microphysics /= 'off') call mpas_pool_get_array(diag_physics,'rainncv',resolved_precip)
 
@@ -205,7 +210,7 @@ contains
       call colm_clock_date(next,end_date)
 
       n = nCellsSolve
-      allocate(land(n),forcing(16,n),surface(18,n))
+      allocate(land(n),forcing(18,n),surface(18,n))
       land = xland(1:n) <= 1.5_RKIND .and. xice(1:n) < xice_threshold
       forcing = 0._R8KIND
       surface = 0._R8KIND
@@ -221,6 +226,11 @@ contains
          forcing(7:10,i) = real([psfc(i),pressure_b(1,i)+pressure_p(1,i),swdown(i),lwdown(i)],R8KIND)
          forcing(11:13,i) = height
          forcing(14:16,i) = real([coszen(i),co2,hpbl(i)],R8KIND)
+         if (trim(radt_sw_scheme) == 'rrtmg_sw') then
+            forcing(17:18,i) = real([swddir(i),swddif(i)],R8KIND)
+         else
+            forcing(17:18,i) = -1._R8KIND
+         end if
       end do
 
       call colm_step(start_date,end_date,real(dt_dyn,R8KIND),ids(1:n),land,forcing,surface)

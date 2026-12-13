@@ -7,7 +7,7 @@ module mpas_colm_exchange
    use MOD_Const_Physical, only: rgas, stefnc, vonkar
    use MOD_Const_LC, only: URBAN
    use MOD_Namelist, only: DEF_URBAN_RUN, DEF_USE_PFT, DEF_USE_PC, DEF_SPLIT_SOILSNOW, &
-                           DEF_USE_Dynamic_Lake, DEF_USE_GridRiverLakeFlow
+                           DEF_USE_Dynamic_Lake, DEF_USE_GridRiverLakeFlow, DEF_simulation_time
    use MOD_Vars_Global, only: spval, maxsnl
    use MOD_Vars_TimeInvariants, only: patchclass, patchtype
    use MOD_LandPFT, only: patch_pft_s, patch_pft_e
@@ -245,28 +245,32 @@ contains
    subroutine colm_step(start_date, end_date, dt, ids, land, forcing, surface)
       integer, intent(in) :: start_date(3), end_date(3), ids(:)
       logical, intent(in) :: land(:)
-      real(r8), intent(in) :: dt, forcing(16,size(ids))
+      real(r8), intent(in) :: dt, forcing(18,size(ids))
       real(r8), intent(inout) :: surface(18,size(ids))
 
       integer :: n, i, cell, patch, ierr, driver_date(3)
       logical :: update_lai
       real(r8) :: beam(2,2), incoming, zenith, cloud, diffuse, visible, broadband, area, emissivity
-      real(r8) :: q_sfc, q_2m, esat, desat, qsat, dqsat
+      real(r8) :: sw_dir, sw_dif, q_sfc, q_2m, esat, desat, qsat, dqsat
       real(r8), allocatable :: atmosphere(:,:), flux(:,:)
 
       ! shortcut: replicated cell buffers, replace with a sparse exchange for large meshes.
       if (size(land) /= size(ids) .or. any(ids <= 0)) call CoLM_stop('MPAS-CoLM: invalid owned cell IDs')
+      if (.not. ieee_is_finite(dt) .or. dt <= 0._r8) &
+         call CoLM_stop('MPAS-CoLM: invalid dynamics time step')
+      if (abs(dt - DEF_simulation_time%timestep) > 1.e-6_r8 * max(1._r8, abs(dt))) &
+         call CoLM_stop('MPAS-CoLM: MPAS config_dt does not match CoLM DEF_simulation_time%timestep')
       n = max(0, maxval(ids))
       call MPI_Allreduce(MPI_IN_PLACE, n, 1, MPI_INTEGER, MPI_MAX, p_comm_glb, ierr)
-      allocate(atmosphere(17,n), flux(20,n))
+      allocate(atmosphere(19,n), flux(20,n))
       atmosphere = 0._r8
       do i = 1, size(ids)
          if (.not. land(i)) cycle
-         atmosphere(1:16,ids(i)) = forcing(:,i)
-         atmosphere(17,ids(i)) = 1._r8
+         atmosphere(1:18,ids(i)) = forcing(:,i)
+         atmosphere(19,ids(i)) = 1._r8
       end do
       call MPI_Allreduce(MPI_IN_PLACE, atmosphere, size(atmosphere), MPI_DOUBLE_PRECISION, MPI_SUM, p_comm_glb, ierr)
-      if (any(atmosphere(17,:) > 1._r8)) call CoLM_stop('MPAS-CoLM: duplicate owned land cell ID')
+      if (any(atmosphere(19,:) > 1._r8)) call CoLM_stop('MPAS-CoLM: duplicate owned land cell ID')
 
       call colm_land_prepare_step(start_date, update_lai)
       forcmask_pch = .false.
@@ -274,7 +278,7 @@ contains
          cell = colm_patch_cell(patch)
          if (cell <= 0) cycle
          if (cell > n) call CoLM_stop('MPAS-CoLM: patch cell ID exceeds MPAS mesh')
-         if (atmosphere(17,cell) == 0._r8) cycle
+         if (atmosphere(19,cell) == 0._r8) cycle
          forcmask_pch(patch) = .true.
          if (.not. all(ieee_is_finite(atmosphere(:,cell)))) call CoLM_stop('MPAS-CoLM: nonfinite forcing')
          associate(a => atmosphere(:,cell))
@@ -301,15 +305,28 @@ contains
             incoming = max(a(9), 0._r8)
          end associate
 
-         ! Match the broadband-to-spectral partition used by CoLM offline forcing.
+         ! Prefer MPAS RRTMG direct/diffuse components; keep offline fallback otherwise.
          zenith = coszen(patch)
          cloud = 1._r8
          if (zenith > 0._r8) cloud = (1160._r8*zenith-incoming)/(963._r8*zenith)
-         cloud = max(0.58_r8, min(cloud, 1._r8))
-         diffuse = 0._r8
-         if (zenith > 0.0223_r8) diffuse = min(1._r8, 0.0604_r8/(zenith-0.0223_r8)+0.0683_r8)
-         diffuse = cloud + (1._r8-cloud)*diffuse
-         visible = (580._r8-464._r8*cloud)/(1160._r8-963._r8*cloud)
+         if (atmosphere(17,cell) >= 0._r8 .and. atmosphere(18,cell) >= 0._r8) then
+            sw_dir = max(atmosphere(17,cell), 0._r8)
+            sw_dif = max(atmosphere(18,cell), 0._r8)
+            if (sw_dir + sw_dif > 0._r8) then
+               diffuse = min(1._r8, max(0._r8, sw_dif / (sw_dir + sw_dif)))
+               cloud = max(0._r8, min(cloud, 1._r8))
+               visible = (580._r8-464._r8*cloud)/(1160._r8-963._r8*cloud)
+            else
+               diffuse = 1._r8
+               visible = 0.5_r8
+            end if
+         else
+            cloud = max(0.58_r8, min(cloud, 1._r8))
+            diffuse = 0._r8
+            if (zenith > 0.0223_r8) diffuse = min(1._r8, 0.0604_r8/(zenith-0.0223_r8)+0.0683_r8)
+            diffuse = cloud + (1._r8-cloud)*diffuse
+            visible = (580._r8-464._r8*cloud)/(1160._r8-963._r8*cloud)
+         end if
          forc_swrad(patch) = incoming
          forc_sols(patch) = incoming*(1._r8-diffuse)*visible
          forc_soll(patch) = incoming*(1._r8-diffuse)*(1._r8-visible)
@@ -377,7 +394,7 @@ contains
          flux(6:10,cell) = flux(6:10,cell) + area * &
             [emissivity, z0m(patch), tref(patch), q_2m, q_sfc]
          flux(12:19,cell) = flux(12:19,cell) + area * &
-            [scv(patch), snowdp(patch), -fgrnd(patch), ustar(patch), fsno(patch), rsur(patch), rsub(patch), 1._r8]
+            [scv(patch), snowdp(patch), -fgrnd(patch), ustar(patch)**2, fsno(patch), rsur(patch), rsub(patch), 1._r8]
       end do
       call MPI_Allreduce(MPI_IN_PLACE, flux, size(flux), MPI_DOUBLE_PRECISION, MPI_SUM, p_comm_glb, ierr)
 
@@ -401,6 +418,8 @@ contains
             surface(5,i) = -1._r8
          end if
          surface(12:18,i) = flux(12:18,cell)/area
+         ! Aggregate momentum flux ustar**2 to stay consistent with PBL surface stress.
+         surface(15,i) = sqrt(max(surface(15,i), 0._r8))
       end do
    end subroutine colm_step
 end module mpas_colm_exchange

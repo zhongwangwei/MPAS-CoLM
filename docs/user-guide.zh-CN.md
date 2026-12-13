@@ -551,6 +551,7 @@ PY
   - 必需项：`DEF_USE_GridRiverLakeFlow = .true.`、`DEF_UnitCatchment_file = '/path/to/unitcatchment.nc'`；区域裁剪算例可设 `DEF_UnitCatchment_regional = .true.`。
   - 可选项：`DEF_GridRiverLake_FloodFeedback`（洪水淹没双向反馈至陆面蒸发与下渗，开启时会自动将 `DEF_Runoff_SCHEME` 设为 `0`）、`DEF_Reservoir_Method` 与 `DEF_ReservoirPara_file`（水库调度）、`DEF_USE_LEVEE`（堤防）、`DEF_USE_BIFURCATION`（分汊）、`DEF_GRIDBASED_ROUTING_MAX_DT`（最大汇流步长，默认 3600 s）。
   - 输出与重启：由 `DEF_HIST_FREQ`（`TIMESTEP`/`HOURLY`/`DAILY`/`MONTHLY`/`YEARLY`/`none`）和 `DEF_HIST_groupby`（`DAY`/`MONTH`/`YEAR`）控制向 `DEF_dir_history` 写出 `<DEF_CASE_NAME>_hist_unitcat_<cdate>.nc`；需先用含相同河网开关的 `colm.nml` 运行 `mkinidata.x` 生成初始 `<DEF_CASE_NAME>_restart_gridriver_<date>_lc<year>.nc`，在线运行写 MPAS/CoLM 检查点时也会同步写出并校验该河网重启文件。
+  - 算例脚本开关：`examples/run_case.py` 支持 `--unitcatchment PATH`、`--unitcatchment-regional` / `--no-unitcatchment-regional`、`--flood-feedback`、`--river-hist-freq`（默认 `DAILY`）与 `--river-hist-groupby`（默认 `MONTH`），并在 `resume` 时自动软链接 `riverlake/`。`FLAT_SPMD` 下脚本与耦合层均支持 `MPAS_RANKS >= 1` / `COLM_RANKS >= 1` 的单核或多核运行。
 
 在 CoLM 算例目录先准备可写的 `DEF_dir_output`，再运行：
 
@@ -600,7 +601,7 @@ cp -L "$MPAS_SRC"/*TBL "$MPAS_SRC"/*DATA* /absolute/path/to/run/
 /
 ```
 
-CoLM 要求 MPAS 使用 Gregorian 历法和整秒时钟，近地层方案启用，PBL 时间步与动力时间步相同。保留 `config_pbl_interval='none'` 可让 PBL 沿用动力时间步。若设置 `config_colm_co2`，单位是 mol/mol。Noah-MP 组将 `config_lsm_scheme` 改为 `'sf_noahmp'`，可以省去 `config_colm_namelist`。
+CoLM 要求 MPAS 使用 Gregorian 历法和整秒时钟，近地层方案启用，PBL 时间步与动力时间步相同，且要求 `config_dt` 与 CoLM `DEF_simulation_time%timestep` 一致。保留 `config_pbl_interval='none'` 可让 PBL 沿用动力时间步。`rrtmg_sw` 下 CoLM 优先采用 MPAS 计算的直射/散射辐射 `swddir`/`swddif`（其余短波方案回退经验分配），并以面积加权均方根聚合 `ustar` 保持动量通量一致。若设置 `config_colm_co2`（默认 `0.000420`），单位是 mol/mol；注意 MPAS RRTMG 辐射上游固定为 `379 ppm`，原生 Noah-MP 为 `395 ppm`，做 2001–2010 年或配对试验时可在 `namelist.atmosphere` 中显式设为 `0.000379` 或 `0.000395`。Noah-MP 组将 `config_lsm_scheme` 改为 `'sf_noahmp'`，可以省去 `config_colm_namelist`。
 
 在 `streams.atmosphere` 里编辑已有流：
 

@@ -157,8 +157,9 @@ def make_mesh(ctx):
     else:
         link(parent, ctx.static)
         shutil.copyfile(graph, directory / "mesh.graph.info")
-    execute([os.environ.get("GPMETIS", "gpmetis"), "mesh.graph.info", str(ctx.ranks)], directory, "gpmetis.log")
-    require(ctx.partition)
+    if ctx.ranks > 1:
+        execute([os.environ.get("GPMETIS", "gpmetis"), "mesh.graph.info", str(ctx.ranks)], directory, "gpmetis.log")
+        require(ctx.partition)
     resolution = "0.125" if ctx.region else "0.25"
     parent_raster = directory / "parent.colm.nc" if ctx.region else ctx.raster
     execute([sys.executable, SOURCE / "colm/mpas_to_colm_mesh.py", parent, parent_raster,
@@ -275,6 +276,20 @@ def land_config(ctx, output):
         seconds = date.hour * 3600 + date.minute * 60 + date.second
         for key, value in (("year", date.year), ("month", date.month), ("day", date.day), ("sec", seconds)):
             options[f"DEF_simulation_time%{group}_{key}"] = value
+    unitcatchment = getattr(ctx, "unitcatchment", None)
+    if unitcatchment is not None:
+        regional = getattr(ctx, "unitcatchment_regional", None)
+        if regional is None:
+            regional = bool(ctx.region)
+        flood_feedback = bool(getattr(ctx, "flood_feedback", False))
+        options["DEF_USE_GridRiverLakeFlow"] = ".true."
+        options["DEF_UnitCatchment_file"] = fstr(require(Path(unitcatchment).expanduser().resolve()))
+        options["DEF_UnitCatchment_regional"] = logical(regional)
+        options["DEF_GridRiverLake_FloodFeedback"] = logical(flood_feedback)
+        if flood_feedback:
+            options["DEF_Runoff_SCHEME"] = 0
+        options["DEF_HIST_FREQ"] = fstr(getattr(ctx, "river_hist_freq", "DAILY"))
+        options["DEF_HIST_groupby"] = fstr(getattr(ctx, "river_hist_groupby", "MONTH"))
     return namelist({"nl_colm": options})
 
 
@@ -313,6 +328,9 @@ def coupled_restart(ctx, directory):
     (output / ctx.land_name / "restart").mkdir(parents=True)
     base = output / ctx.land_name
     (base / "landdata").symlink_to((source / ctx.land_name / "landdata").resolve(strict=True), target_is_directory=True)
+    riverlake = source / ctx.land_name / "riverlake"
+    if riverlake.is_dir():
+        (base / "riverlake").symlink_to(riverlake.resolve(strict=True), target_is_directory=True)
     for key in ("const", co_date(ctx.checkpoint)):
         shutil.copytree(source / ctx.land_name / "restart" / key, base / "restart" / key)
     return namelist({"nl_colm": {"DEF_dir_output": fstr(output)}}, require(source / "colm.nml").read_text())
@@ -331,7 +349,7 @@ def integrate(ctx, resume=False, *, variants=tuple(SCHEMES), in_place=False):
     if not stream_lists:
         raise FileNotFoundError(f"No stream_list.atmosphere.* files in {templates}")
     atmos_inputs = [require(path) for path in atmos_files(ctx)]
-    partition_file = require(ctx.partition)
+    partition_files = (require(ctx.partition),) if ctx.ranks > 1 else ()
     start = ctx.checkpoint if resume else ctx.start
     if "colm" in variants:
         require(ctx.root / "land/colm.nml")
@@ -349,7 +367,7 @@ def integrate(ctx, resume=False, *, variants=tuple(SCHEMES), in_place=False):
         directory = ctx.root / ("resume" if resume and not in_place else "run") / variant
         if not in_place:
             directory.mkdir(parents=True)
-            for path in (*atmos_inputs, *physics_files, partition_file):
+            for path in (*atmos_inputs, *physics_files, *partition_files):
                 link(path, directory / path.name)
         if resume and not in_place:
             name = "restart." + start.strftime(FILE_STAMP) + ".nc"
@@ -445,8 +463,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("case", choices=CASES)
     parser.add_argument("step", choices=actions)
+    parser.add_argument("--unitcatchment", type=Path, default=None,
+                        help="enable GridRiverLakeFlow using this unit-catchment NetCDF file")
+    parser.add_argument("--unitcatchment-regional", action=argparse.BooleanOptionalAction, default=None,
+                        help="subset unit catchments to the land domain (default: on for regional cases)")
+    parser.add_argument("--flood-feedback", action="store_true",
+                        help="enable two-way GridRiverLake flood feedback (sets DEF_Runoff_SCHEME = 0)")
+    parser.add_argument("--river-hist-freq", default="DAILY",
+                        help="river history frequency when --unitcatchment is set (default: DAILY)")
+    parser.add_argument("--river-hist-groupby", default="MONTH",
+                        help="river history grouping when --unitcatchment is set (default: MONTH)")
     args = parser.parse_args()
+    if args.flood_feedback and args.unitcatchment is None:
+        parser.error("--flood-feedback requires --unitcatchment")
     ctx = case_context(parser, args.case)
+    ctx.unitcatchment = args.unitcatchment
+    ctx.unitcatchment_regional = args.unitcatchment_regional
+    ctx.flood_feedback = args.flood_feedback
+    ctx.river_hist_freq = args.river_hist_freq
+    ctx.river_hist_groupby = args.river_hist_groupby
     if not ctx.start < ctx.checkpoint < ctx.stop:
         parser.error("The checkpoint must lie between the case start and stop times")
     actions[args.step](ctx)
@@ -463,8 +498,8 @@ def case_context(parser, case, *, case_data=False):
     ctx.land_name = os.environ.get("COLM_CASE_NAME", ctx.case)
     if Path(ctx.land_name).name != ctx.land_name or ctx.land_name in ("", ".", ".."):
         parser.error("COLM_CASE_NAME must be a single directory name")
-    if ctx.ranks < 3 or ctx.land_ranks < 3:
-        parser.error("Grouped CoLM requires at least three MPI processes")
+    if ctx.ranks < 1 or ctx.land_ranks < 1:
+        parser.error("MPAS_RANKS and COLM_RANKS must be at least 1")
     ctx.work = path_env("MPAS_WORK")
     ctx.bin = path_env("BIN", ctx.work / "bin")
     ctx.root = path_env("MPAS_CASES", ctx.work / "cases") / ctx.case
