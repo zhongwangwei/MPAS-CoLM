@@ -41,6 +41,7 @@ module mpas_colm_land
    use MOD_LAIReadin, only: lai_readin
    use MOD_Urban_LAIReadin, only: urbanlai_readin
    use MOD_SnowSnicar, only: snowoptics_init, snowage_init
+   use MOD_Aerosol, only: AerosolDepInit, AerosolDepReadin
    use MOD_UserSpecifiedForcing, only: HEIGHT_mode
 #ifdef GridRiverLakeFlow
    use MOD_Grid_RiverLakeNetwork, only: build_riverlake_network
@@ -89,8 +90,8 @@ contains
       if (DEF_use_gridriverlakeflow) &
          call CoLM_stop('MPAS-CoLM: DEF_USE_GridRiverLakeFlow = .true. requires #define GridRiverLakeFlow.')
 #endif
-      if (DEF_use_ozonestress .or. DEF_use_ozonedata .or. DEF_use_satelliteemissivity .or. DEF_aerosol_readin) then
-         call CoLM_stop('MPAS-CoLM requires ozone, satellite emissivity and aerosol deposition inputs off.')
+      if (DEF_use_ozonestress .or. DEF_use_ozonedata .or. DEF_use_satelliteemissivity) then
+         call CoLM_stop('MPAS-CoLM requires ozone and satellite emissivity inputs off.')
       end if
       if (DEF_output_2mwmo) call CoLM_stop('MPAS-CoLM does not support CoLM virtual WMO patches.')
       if (DEF_optimize_baseflow) call CoLM_stop('MPAS-CoLM requires offline baseflow optimization off.')
@@ -141,6 +142,10 @@ contains
       call allocate_1d_forcing()
       call allocate_1d_fluxes()
       if (allocated(forc_aerdep)) forc_aerdep = 0._r8
+      if (DEF_aerosol_readin) then
+         call AerosolDepInit()
+         call AerosolDepReadin(date)
+      end if
       allocate(forcmask_pch(numpatch), source=.false.)
       allocate(colm_patch_cell(numpatch), source=0)
       allocate(colm_patch_area(numpatch), source=0._r8)
@@ -220,6 +225,9 @@ contains
          if (DEF_urban_run .and. DEF_lai_monthly) call urbanlai_readin(lai_year, period, DEF_dir_landdata)
       end if
 #endif
+      if (DEF_aerosol_readin) then
+         call AerosolDepReadin(date)
+      end if
       previous_date = date
    end subroutine colm_land_prepare_step
 

@@ -7,7 +7,8 @@ module mpas_colm_exchange
    use MOD_Const_Physical, only: rgas, stefnc, vonkar
    use MOD_Const_LC, only: URBAN
    use MOD_Namelist, only: DEF_URBAN_RUN, DEF_USE_PFT, DEF_USE_PC, DEF_SPLIT_SOILSNOW, &
-                           DEF_USE_Dynamic_Lake, DEF_USE_GridRiverLakeFlow, DEF_simulation_time
+                           DEF_USE_Dynamic_Lake, DEF_USE_GridRiverLakeFlow, DEF_aerosol_readin, &
+                           DEF_simulation_time
    use MOD_Vars_Global, only: spval, maxsnl
    use MOD_Vars_TimeInvariants, only: patchclass, patchtype
    use MOD_LandPFT, only: patch_pft_s, patch_pft_e
@@ -76,7 +77,12 @@ contains
          area = colm_patch_area(patch)
          if (area <= 0._r8) cycle
 
-         broadband = sum(alb(:,:,patch))/4._r8
+         if (coszen(patch) > 0.05_r8) then
+            broadband = sum(alb(:,:,patch))/4._r8
+         else
+            ! Avoid twilight/nighttime direct-beam grazing-angle distortion (czen = 0.001).
+            broadband = 0.5_r8 * (alb(1,2,patch) + alb(2,2,patch))
+         end if
          if (ieee_is_finite(broadband) .and. broadband > 0._r8 .and. broadband < 1._r8 - 1.e-6_r8) then
             init_buf(2,cell) = init_buf(2,cell) + area * broadband
             init_buf(10,cell) = init_buf(10,cell) + area
@@ -301,7 +307,7 @@ contains
             forc_po2m(patch) = 0.209_r8*a(8)
             forc_rhoair(patch) = a(8)/(rgas*a(3)*(1._r8 + 0.608_r8*a(4)))
             forc_hpbl(patch) = a(16)
-            forc_aerdep(:,patch) = 0._r8
+            if (.not. DEF_aerosol_readin) forc_aerdep(:,patch) = 0._r8
             incoming = max(a(9), 0._r8)
          end associate
 
@@ -360,11 +366,14 @@ contains
          beam(:,1) = [forc_sols(patch), forc_soll(patch)]
          beam(:,2) = [forc_solsd(patch), forc_solld(patch)]
          incoming = sum(beam)
-         broadband = sum(alb(:,:,patch))/4._r8
-         if (incoming > 0._r8) broadband = sum(beam*alb(:,:,patch))/incoming
-         if (ieee_is_finite(broadband) .and. broadband > 0._r8 .and. broadband < 1._r8 - 1.e-6_r8) then
-            flux(5,cell) = flux(5,cell) + area * broadband
-            flux(20,cell) = flux(20,cell) + area
+         ! Update surface albedo only for valid daytime sun angles; otherwise hold last daytime value
+         ! so twilight/nighttime czen = 0.001 grazing-angle albedos never overwrite MPAS sfc_albedo.
+         if (incoming > 0._r8 .and. coszen(patch) > 0.05_r8) then
+            broadband = sum(beam*alb(:,:,patch))/incoming
+            if (ieee_is_finite(broadband) .and. broadband > 0._r8 .and. broadband < 1._r8 - 1.e-6_r8) then
+               flux(5,cell) = flux(5,cell) + area * broadband
+               flux(20,cell) = flux(20,cell) + area
+            end if
          end if
          emissivity = emis(patch)
          ! The detailed urban scheme provides outgoing longwave but no bulk emissivity.
@@ -412,7 +421,7 @@ contains
          surface(1:10,i) = flux(1:10,cell)/area
          ! MPAS applies emissivity and reflects downwelling longwave separately.
          surface(4,i) = (flux(4,cell)/flux(6,cell))**0.25_r8
-         if (flux(20,cell) > 0._r8) then
+         if (flux(20,cell) >= 0.5_r8 * area) then
             surface(5,i) = flux(5,cell)/flux(20,cell)
          else
             surface(5,i) = -1._r8
