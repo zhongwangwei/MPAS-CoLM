@@ -266,7 +266,7 @@ def land_config(ctx, output):
         "DEF_USE_PFT": ".false.", "DEF_USE_PC": ".true.", "DEF_FAST_PC": ".true.",
         "DEF_PC_CROP_SPLIT": ".true.", "DEF_PIO_groupsize": 4,
         "DEF_RSS_SCHEME": 5, "DEF_USE_SNICAR": ".true.",
-        "DEF_use_SoilInit": ".false.", "DEF_use_SnowInit": ".false.",
+        "DEF_USE_SoilInit": ".false.", "DEF_USE_SnowInit": ".false.",
         "DEF_USE_SOILPAR_UPS_FIT": ".false.", "DEF_USE_GridRiverLakeFlow": ".false.",
         "DEF_Aerosol_Readin": ".true.", "DEF_Aerosol_Clim": ".true.", "DEF_LAI_MONTHLY": ".true.",
         "DEF_LAI_CHANGE_YEARLY": ".false.",
@@ -278,6 +278,12 @@ def land_config(ctx, output):
         seconds = date.hour * 3600 + date.minute * 60 + date.second
         for key, value in (("year", date.year), ("month", date.month), ("day", date.day), ("sec", seconds)):
             options[f"DEF_simulation_time%{group}_{key}"] = value
+    soilstate = runtime / "soilstate.nc"
+    if soilstate.is_file():
+        options["DEF_USE_SoilInit"] = ".true."
+        options["DEF_file_SoilInit"] = fstr(soilstate)
+        options["DEF_USE_SnowInit"] = ".true."
+        options["DEF_file_SnowInit"] = fstr(soilstate)
     unitcatchment = getattr(ctx, "unitcatchment", None)
     if unitcatchment is not None:
         regional = getattr(ctx, "unitcatchment_regional", None)
