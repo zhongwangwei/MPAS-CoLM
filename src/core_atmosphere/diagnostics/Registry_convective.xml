@@ -55,5 +55,13 @@
         <var name="wind_speed_level1_max"  type="real"     dimensions="nCells Time" units="m s^{-1}"
              description="Maximum wind speed in lowest model level since last output"/>
 
+#ifdef DO_PHYSICS
+        <var name="t2m_min"                type="real"     dimensions="nCells Time" units="K"
+             description="Minimum 2-m temperature since last output"/>
+
+        <var name="t2m_max"                type="real"     dimensions="nCells Time" units="K"
+             description="Maximum 2-m temperature since last output"/>
+#endif
+
 </var_struct>
 

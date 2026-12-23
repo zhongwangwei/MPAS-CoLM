@@ -14,6 +14,9 @@ module mpas_convective_diagnostics
     type (MPAS_pool_type), pointer :: mesh
     type (MPAS_pool_type), pointer :: state
     type (MPAS_pool_type), pointer :: diag
+#ifdef DO_PHYSICS
+    type (MPAS_pool_type), pointer :: diag_physics
+#endif
 
     type (MPAS_clock_type), pointer :: clock
 
@@ -33,6 +36,10 @@ module mpas_convective_diagnostics
     logical :: is_needed_updraft_helicity
     logical :: is_needed_w_max
     logical :: is_needed_lml_wsp_max
+#ifdef DO_PHYSICS
+    logical :: is_needed_t2m_min
+    logical :: is_needed_t2m_max
+#endif
   
 
     contains
@@ -65,12 +72,19 @@ module mpas_convective_diagnostics
         call mpas_pool_get_subpool(all_pools, 'mesh', mesh)
         call mpas_pool_get_subpool(all_pools, 'state', state)
         call mpas_pool_get_subpool(all_pools, 'diag', diag)
+#ifdef DO_PHYSICS
+        call mpas_pool_get_subpool(all_pools, 'diag_physics', diag_physics)
+#endif
 
         clock => simulation_clock
 
         is_needed_updraft_helicity = .false.
         is_needed_w_max = .false.
         is_needed_lml_wsp_max = .false.
+#ifdef DO_PHYSICS
+        is_needed_t2m_min = .false.
+        is_needed_t2m_max = .false.
+#endif
 
         if (mpas_stream_inclusion_count('updraft_helicity_max', direction=MPAS_STREAM_OUTPUT) > 0) then
             is_needed_updraft_helicity = .true.
@@ -81,6 +95,14 @@ module mpas_convective_diagnostics
         if (mpas_stream_inclusion_count('wind_speed_level1_max', direction=MPAS_STREAM_OUTPUT) > 0) then
             is_needed_lml_wsp_max = .true.
         end if
+#ifdef DO_PHYSICS
+        if (mpas_stream_inclusion_count('t2m_min', direction=MPAS_STREAM_OUTPUT) > 0) then
+            is_needed_t2m_min = .true.
+        end if
+        if (mpas_stream_inclusion_count('t2m_max', direction=MPAS_STREAM_OUTPUT) > 0) then
+            is_needed_t2m_max = .true.
+        end if
+#endif
    
     end subroutine convective_diagnostics_setup
 
@@ -120,6 +142,9 @@ module mpas_convective_diagnostics
         real (kind=RKIND), dimension(:,:), pointer :: kiteAreasOnVertex, vorticity, w, zgrid
         real (kind=RKIND), dimension(:), pointer :: areaCell, updraft_helicity_max, w_velocity_max
         real (kind=RKIND), dimension(:), pointer :: wind_speed_level1_max
+#ifdef DO_PHYSICS
+        real (kind=RKIND), dimension(:), pointer :: t2m, t2m_min, t2m_max
+#endif
         real (kind=RKIND), dimension(:,:), pointer :: uzonal, umeridional
         real (kind=RKIND) :: uph
 
@@ -194,7 +219,43 @@ module mpas_convective_diagnostics
     
             deallocate(z_agl)
         end if
-   
+
+#ifdef DO_PHYSICS
+        if (is_needed_t2m_min .or. is_needed_t2m_max) then
+            if (associated(diag_physics)) then
+                call mpas_pool_get_dimension(mesh, 'nCellsSolve', nCellsSolve)
+                call mpas_pool_get_array(diag_physics, 't2m', t2m)
+                if (associated(t2m)) then
+                    if (is_needed_t2m_min) then
+                        call mpas_pool_get_array(diag, 't2m_min', t2m_min)
+                        if (associated(t2m_min)) then
+                            do iCell=1, nCellsSolve
+                                if (t2m(iCell) > 0._RKIND) then
+                                    if (t2m_min(iCell) <= 0._RKIND) then
+                                        t2m_min(iCell) = t2m(iCell)
+                                    else
+                                        t2m_min(iCell) = min(t2m_min(iCell), t2m(iCell))
+                                    end if
+                                end if
+                            end do
+                        end if
+                    end if
+
+                    if (is_needed_t2m_max) then
+                        call mpas_pool_get_array(diag, 't2m_max', t2m_max)
+                        if (associated(t2m_max)) then
+                            do iCell=1, nCellsSolve
+                                if (t2m(iCell) > 0._RKIND) then
+                                    t2m_max(iCell) = max(t2m_max(iCell), t2m(iCell))
+                                end if
+                            end do
+                        end if
+                    end if
+                end if
+            end if
+        end if
+#endif
+
     end subroutine convective_diagnostics_update
 
 
@@ -508,6 +569,10 @@ module mpas_convective_diagnostics
         real (kind=RKIND), dimension(:), pointer :: updraft_helicity_max
         real (kind=RKIND), dimension(:), pointer :: w_velocity_max
         real (kind=RKIND), dimension(:), pointer :: wind_speed_level1_max
+#ifdef DO_PHYSICS
+        real (kind=RKIND), dimension(:), pointer :: t2m_min
+        real (kind=RKIND), dimension(:), pointer :: t2m_max
+#endif
 
         if (MPAS_field_will_be_written('updraft_helicity_max')) then
             call mpas_pool_get_array(diag, 'updraft_helicity_max', updraft_helicity_max)
@@ -521,7 +586,17 @@ module mpas_convective_diagnostics
             call mpas_pool_get_array(diag, 'wind_speed_level1_max', wind_speed_level1_max)
             wind_speed_level1_max(:) = 0.
         end if
-   
+#ifdef DO_PHYSICS
+        if (MPAS_field_will_be_written('t2m_min')) then
+            call mpas_pool_get_array(diag, 't2m_min', t2m_min)
+            t2m_min(:) = 0._RKIND
+        end if
+        if (MPAS_field_will_be_written('t2m_max')) then
+            call mpas_pool_get_array(diag, 't2m_max', t2m_max)
+            t2m_max(:) = 0._RKIND
+        end if
+#endif
+
     end subroutine convective_diagnostics_reset
 
 

@@ -1146,6 +1146,10 @@
 			<var name="updraft_helicity_max"/>
 			<var name="w_velocity_max"/>
 			<var name="wind_speed_level1_max"/>
+#ifdef DO_PHYSICS
+			<var name="t2m_min"/>
+			<var name="t2m_max"/>
+#endif
                         <!-- End convective diagnostics defined in diagnostics/Registry_convective.xml -->
 
 #ifdef DO_PHYSICS
