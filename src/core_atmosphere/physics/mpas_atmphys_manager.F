@@ -455,7 +455,7 @@
 !initialization of gmt, julian day, and alarms:
 
  startTime = mpas_get_clock_time(clock, MPAS_START_TIME, ierr)
- call mpas_get_time(curr_time=startTime,YYYY=yr,H=h,M=m,S=s,S_n=s_n,S_d=s_d,DoY=DoY,ierr=ierr)
+ call mpas_get_time(curr_time=startTime,YYYY=yr,MM=month,DD=day,H=h,M=m,S=s,S_n=s_n,S_d=s_d,DoY=DoY,ierr=ierr)
  utc_h  = real(h) + real(m) / 60.0 + real(s + s_n / s_d) / 3600.0
  year   = yr
  gmt    = utc_h

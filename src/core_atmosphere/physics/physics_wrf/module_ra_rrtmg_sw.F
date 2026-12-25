@@ -10039,7 +10039,8 @@ CONTAINS
                        swddir,swddni,swddif,                           &
                        ids,ide, jds,jde, kds,kde,                      & 
                        ims,ime, jms,jme, kms,kme,                      &
-                       its,ite, jts,jte, kts,kte                       &
+                       its,ite, jts,jte, kts,kte,                      &
+                       co2vmr_in                                       &
                        )
 
  implicit none
@@ -10054,6 +10055,7 @@ CONTAINS
  integer,intent(in):: icloud,cldovrlp,idcor
  integer,intent(in):: has_reqc,has_reqi,has_reqs
  integer,intent(in),optional:: o3input
+ real,intent(in),optional:: co2vmr_in
 
  real,intent(in):: radt,degrad,xtime,declin,solcon,gmt
  real,intent(in),dimension(ims:ime,jms:jme):: xlat,xlong
@@ -10142,7 +10144,8 @@ CONTAINS
 !--- set trace gas volume mixing ratios, 2005 values, IPCC (2007):
 !carbon dioxide (379 ppmv)
  real :: co2
- data co2 / 379.e-6 / 
+ data co2 / 379.e-6 /
+ real :: co2_eff
 !methane (1774 ppbv)
  real :: ch4
  data ch4 / 1774.e-9 / 
@@ -10327,6 +10330,10 @@ CONTAINS
           plev(ncol,1) = pw1d(1)
           tlev(ncol,1) = tw1d(1)
           tsfc(ncol)   = tsk(i,j)
+          co2_eff = co2
+          if (present(co2vmr_in)) then
+             if (co2vmr_in > 0.) co2_eff = co2vmr_in
+          endif
           do k = kts, kte
              plev(ncol,k+1)   = pw1d(k+1)
              tlev(ncol,k+1)   = tw1d(k+1)
@@ -10334,7 +10341,7 @@ CONTAINS
              pdel(ncol,k)     = plev(ncol,k) - plev(ncol,k+1)
              tlay(ncol,k)     = t1d(k)
              h2ovmr(ncol,k)   = qv1d(k) * amdw
-             co2vmr(ncol,k)   = co2
+             co2vmr(ncol,k)   = co2_eff
              o2vmr(ncol,k)    = o2
              ch4vmr(ncol,k)   = ch4
              n2ovmr(ncol,k)   = n2o

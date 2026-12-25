@@ -23,6 +23,8 @@
  use mpas_atmphys_driver_sfclayer,only: init_sfclayer
  use mpas_atmphys_vars,only: f_qc,f_qr,f_qi,f_qs,f_qg,f_qoz,f_nc,f_ni,f_nifa,f_nwfa,f_nbca
 
+ use mpas_atmphys_constants
+ use mpas_atmphys_co2,only: physics_co2_validate
  use mpas_atmphys_landuse
  use mpas_atmphys_o3climatology
  use mpas_atmphys_lsm_noahmpinit,only: init_lsm_noahmp
@@ -431,6 +433,7 @@ use mpas_stream_manager
  endif
 
 !initialization of shortwave radiation processes:
+ call physics_co2_validate(configs)
  init_done = .false.
  if(config_radt_sw_scheme.ne.'off') then
     if(trim(config_radt_sw_scheme) .eq. 'cam_sw') then

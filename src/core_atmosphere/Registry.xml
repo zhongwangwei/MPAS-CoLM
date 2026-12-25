@@ -2304,6 +2304,11 @@
                      description="logical for turning on/off top-down, radiation_driven mixing"
                      possible_values=".true. to turn on top-down radiation_driven mixing; .false. otherwise"/>
 
+                <nml_option name="config_ysu_topo_wind" type="integer" default_value="0" in_defaults="false"
+                     units="-"
+                     description="Subgrid orographic drag and hilltop wind correction for YSU PBL (0=off, 1=Jimenez-Dudhia 2012 with Laplacian and ctopo2, 2=subgrid variance drag-only)"
+                     possible_values="0, 1, or 2"/>
+
                 <nml_option name="config_urban_physics" type="logical" default_value="false" in_defaults="false"
                      units="-"
                      description="logical for turn on/off the urban physics parameterization"
@@ -2381,8 +2386,13 @@
 
                 <nml_option name="config_colm_co2" type="real" default_value="0.000379" in_defaults="false"
                      units="mol mol^{-1}"
-                     description="Atmospheric CO2 mole fraction passed to CoLM (default matches RRTMG 379 ppmv)"
+                     description="Fixed atmospheric CO2 mole fraction shared by RRTMG SW/LW radiation and CoLM when config_co2_scenario = 'fixed' (default 379 ppmv)"
                      possible_values="A positive mole fraction below one"/>
+
+                <nml_option name="config_co2_scenario" type="character" default_value="fixed" in_defaults="false"
+                     units="-"
+                     description="Atmospheric CO2 scenario shared by RRTMG SW/LW radiation and CoLM"
+                     possible_values="`fixed',`historical',`ssp126',`ssp245',`ssp370',`ssp585'"/>
 
                 <nml_option name="config_pbl_scheme" type="character" default_value="suite" in_defaults="false"
                      units="-"

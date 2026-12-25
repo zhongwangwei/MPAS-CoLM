@@ -13,6 +13,8 @@
 
  use mpas_atmphys_constants
  use mpas_atmphys_vars
+ use mpas_atmphys_utilities,only: physics_error_fatal
+ use mpas_log,only: mpas_log_write
 
  use bl_mynn,only: bl_mynn_init
  use module_bl_mynn,only: mynn_bl_driver
@@ -326,8 +328,13 @@
 
 !local pointers for YSU scheme:
  logical,pointer:: config_ysu_pblmix
- real(kind=RKIND),dimension(:),pointer:: br,fh,fm,u10,v10
- real(kind=RKIND),dimension(:,:),pointer:: rthratenlw,rthratensw
+ integer,pointer:: config_ysu_topo_wind,nCells
+ integer,dimension(:),pointer:: nEdgesOnCell
+ integer,dimension(:,:),pointer:: cellsOnCell
+ integer:: e,nb,n_nb
+ real(kind=RKIND):: sigma_sso,lap_hgt,sum_h,alpha,ctopo_val,ctopo2_val
+ real(kind=RKIND),dimension(:),pointer:: br,fh,fm,u10,v10,var2d
+ real(kind=RKIND),dimension(:,:),pointer:: rthratenlw,rthratensw,zgrid
 
 !local pointers for MYNN scheme:
  real(kind=RKIND),pointer:: len_disp
@@ -380,6 +387,7 @@
 
     case("bl_ysu")
        call mpas_pool_get_config(configs,'config_ysu_pblmix',config_ysu_pblmix)
+       call mpas_pool_get_config(configs,'config_ysu_topo_wind',config_ysu_topo_wind)
 
        call mpas_pool_get_array(diag_physics,'br'   ,br   )
        call mpas_pool_get_array(diag_physics,'delta',delta)
@@ -388,6 +396,15 @@
        call mpas_pool_get_array(diag_physics,'u10'  ,u10  )
        call mpas_pool_get_array(diag_physics,'v10'  ,v10  )
        call mpas_pool_get_array(diag_physics,'wstar',wstar)
+       if(config_ysu_topo_wind == 1 .or. config_ysu_topo_wind == 2) then
+          call mpas_pool_get_array(sfc_input,'var2d',var2d)
+       endif
+       if(config_ysu_topo_wind == 1) then
+          call mpas_pool_get_dimension(mesh,'nCells',nCells)
+          call mpas_pool_get_array(mesh,'zgrid',zgrid)
+          call mpas_pool_get_array(mesh,'nEdgesOnCell',nEdgesOnCell)
+          call mpas_pool_get_array(mesh,'cellsOnCell',cellsOnCell)
+       endif
 
        ysu_pblmix = 0
        if(config_ysu_pblmix) ysu_pblmix = 1
@@ -403,8 +420,47 @@
           delta_p(i,j)  = delta(i)
           wstar_p(i,j)  = wstar(i)
           !initialization for YSU PBL scheme:
-          ctopo_p(i,j)  = 1._RKIND
-          ctopo2_p(i,j) = 1._RKIND
+          ctopo_val  = 1._RKIND
+          ctopo2_val = 1._RKIND
+          if((config_ysu_topo_wind == 1 .or. config_ysu_topo_wind == 2) .and. xland(i) < 1.5_RKIND) then
+             sigma_sso = max(var2d(i), 0._RKIND)
+             if(sigma_sso <= 2.7182818_RKIND) then
+                ctopo_val = 1._RKIND
+             else
+                ctopo_val = log(sigma_sso)
+             endif
+             if(config_ysu_topo_wind == 1) then
+                n_nb = 0
+                sum_h = 0._RKIND
+                do e = 1, nEdgesOnCell(i)
+                   nb = cellsOnCell(e,i)
+                   if(nb >= 1 .and. nb <= nCells) then
+                      sum_h = sum_h + zgrid(1,nb)
+                      n_nb = n_nb + 1
+                   endif
+                enddo
+                if(n_nb > 0) then
+                   lap_hgt = sum_h / real(n_nb, RKIND) - zgrid(1,i)
+                else
+                   lap_hgt = 0._RKIND
+                endif
+                if(lap_hgt > -10._RKIND) then
+                   ctopo2_val = 1._RKIND
+                else if(lap_hgt >= -20._RKIND) then
+                   alpha = (lap_hgt + 20._RKIND) / 10._RKIND
+                   ctopo_val = alpha * ctopo_val + (1._RKIND - alpha)
+                   ctopo2_val = 1._RKIND
+                else if(lap_hgt >= -30._RKIND) then
+                   ctopo_val = (lap_hgt + 30._RKIND) / 10._RKIND
+                   ctopo2_val = ctopo_val
+                else
+                   ctopo_val = 0._RKIND
+                   ctopo2_val = 0._RKIND
+                endif
+             endif
+          endif
+          ctopo_p(i,j)  = ctopo_val
+          ctopo2_p(i,j) = ctopo2_val
        enddo
        enddo
 
@@ -555,6 +611,8 @@
  real(kind=RKIND),dimension(:,:),pointer:: rncblten,rniblten,rnifablten,rnwfablten
 
 !local pointers for YSU scheme:
+ integer,pointer:: config_ysu_topo_wind
+ real(kind=RKIND),dimension(:),pointer  :: u10,v10
  real(kind=RKIND),dimension(:,:),pointer:: exch_h
 
 !local pointers for MYNN scheme:
@@ -609,14 +667,23 @@
  pbl_select: select case (trim(pbl_scheme))
 
     case("bl_ysu")
+       call mpas_pool_get_config(configs,'config_ysu_topo_wind',config_ysu_topo_wind)
        call mpas_pool_get_array(diag_physics,'delta',delta  )
        call mpas_pool_get_array(diag_physics,'wstar' ,wstar )
        call mpas_pool_get_array(diag_physics,'exch_h',exch_h)
+       if(config_ysu_topo_wind == 1) then
+          call mpas_pool_get_array(diag_physics,'u10',u10)
+          call mpas_pool_get_array(diag_physics,'v10',v10)
+       endif
 
        do j = jts,jte
        do i = its,ite
           delta(i) = delta_p(i,j)
           wstar(i) = wstar_p(i,j)
+          if(config_ysu_topo_wind == 1) then
+             u10(i) = u10_p(i,j)
+             v10(i) = v10_p(i,j)
+          endif
        enddo
        do k = kts,kte
        do i = its,ite
@@ -733,6 +800,7 @@
 !local variables and pointers:
  character(len=StrKIND),pointer:: pbl_scheme
  character(len=StrKIND):: errmsg
+ integer,pointer:: config_ysu_topo_wind
  integer:: errflg
 
 !-----------------------------------------------------------------------------------------------------------------
@@ -740,6 +808,16 @@
  call mpas_pool_get_config(configs,'config_pbl_scheme',pbl_scheme)
 
  pbl_select: select case (trim(pbl_scheme))
+
+    case("bl_ysu")
+       call mpas_pool_get_config(configs,'config_ysu_topo_wind',config_ysu_topo_wind)
+       if(config_ysu_topo_wind < 0 .or. config_ysu_topo_wind > 2) then
+          call physics_error_fatal('config_ysu_topo_wind must be 0, 1, or 2')
+       endif
+       if(config_ysu_topo_wind > 0) then
+          call mpas_log_write('YSU topo_wind enabled: config_ysu_topo_wind = $i', &
+                              intArgs=(/config_ysu_topo_wind/), masterOnly=.true.)
+       endif
 
     case("bl_mynn")
 !      call mpas_log_write('--- enter subroutine bl_mynn_init:')

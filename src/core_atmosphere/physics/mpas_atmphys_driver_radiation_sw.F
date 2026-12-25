@@ -12,7 +12,8 @@
  use mpas_timer,only: mpas_timer_start,mpas_timer_stop
 
  use mpas_atmphys_constants
- use mpas_atmphys_manager, only: gmt,curr_julday,julday,year
+ use mpas_atmphys_co2, only: physics_co2_vmr
+ use mpas_atmphys_manager, only: gmt,curr_julday,julday,year,month
  use mpas_atmphys_camrad_init
  use mpas_atmphys_rrtmg_swinit
  use mpas_atmphys_vars
@@ -861,7 +862,7 @@
 !local variables:
  integer:: o3input
  integer:: cldovrlp,idcor
- real(kind=RKIND):: radt,xtime_m
+ real(kind=RKIND):: radt,xtime_m,co2_vmr
 
 !-----------------------------------------------------------------------------------------------------------------
 !call mpas_log_write(' --- enter subroutine driver_radiation_sw: $i',intArgs=(/itimestep/))
@@ -915,6 +916,7 @@
           if(trim(radt_cld_dcorrlen) == "latitude_varying") idcor = 1
        endif
 
+       call physics_co2_vmr(configs, year, month, co2_vmr)
        call mpas_timer_start('rrtmg_swrad')
        call rrtmg_swrad( &
               p3d        = pres_hyd_p    , p8w      = pres2_hyd_p , pi3d     = pi_p           , &
@@ -940,7 +942,8 @@
               swddir     = swddir_p      , swddni   = swddni_p    , swddif     = swddif_p     , &
               ids = ids , ide = ide , jds = jds , jde = jde , kds = kds , kde = kde ,           &
               ims = ims , ime = ime , jms = jms , jme = jme , kms = kms , kme = kme ,           &
-              its = its , ite = ite , jts = jts , jte = jte , kts = kts , kte = kte             &
+              its = its , ite = ite , jts = jts , jte = jte , kts = kts , kte = kte ,           &
+              co2vmr_in  = co2_vmr                                                              &
                        )
        call mpas_timer_stop('rrtmg_swrad')
 

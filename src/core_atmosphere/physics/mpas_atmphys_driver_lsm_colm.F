@@ -5,6 +5,7 @@ module mpas_atmphys_driver_lsm_colm
    use mpas_pool_routines, only: mpas_pool_get_array, mpas_pool_get_config, mpas_pool_get_dimension
    use mpas_timekeeping, only: mpas_get_clock_time, mpas_get_clock_timestep, mpas_get_time, MPAS_NOW, operator(+)
    use mpas_atmphys_constants, only: R_v, R_d
+   use mpas_atmphys_co2, only: physics_co2_vmr, physics_co2_validate
    use mpas_atmphys_utilities, only: physics_error_fatal, physics_message
    use mpas_atmphys_vars, only: dt_dyn, dt_pbl, xice_threshold
    use mpas_colm_land, only: colm_land_init
@@ -38,7 +39,7 @@ contains
       character(len=StrKIND), pointer :: namelist_path, calendar, surface_layer
       integer, pointer :: nblocks, nCellsSolve, ids(:)
       logical, pointer :: explicit_decomp, do_restart
-      real(kind=RKIND), pointer :: co2, xland(:), xice(:), tsk(:), snow(:), snowh(:), snowc(:)
+      real(kind=RKIND), pointer :: xland(:), xice(:), tsk(:), snow(:), snowh(:), snowc(:)
       real(kind=RKIND), pointer :: albedo(:), albbck(:), emiss(:), znt(:), z0(:)
       real(kind=RKIND), pointer :: dzs(:,:), tslb(:,:), smois(:,:), sh2o(:,:)
       real(kind=R8KIND), allocatable :: surface(:,:), dzs_r8(:,:), tslb_r8(:,:), smois_r8(:,:), sh2o_r8(:,:)
@@ -46,7 +47,6 @@ contains
       integer :: current_date(3), next_date(3), ierr, comm, i, k, n, nsoil
 
       call mpas_pool_get_config(configs,'config_colm_namelist',namelist_path)
-      call mpas_pool_get_config(configs,'config_colm_co2',co2)
       call mpas_pool_get_config(configs,'config_calendar_type',calendar)
       call mpas_pool_get_config(configs,'config_sfclayer_scheme',surface_layer)
       call mpas_pool_get_config(configs,'config_number_of_blocks',nblocks)
@@ -56,8 +56,7 @@ contains
       if (surface_layer == 'off') call physics_error_fatal('CoLM requires an active MPAS surface-layer scheme')
       if (explicit_decomp .or. (nblocks /= 0 .and. nblocks /= dminfo%nprocs)) &
          call physics_error_fatal('CoLM requires one MPAS block per MPI rank using the default process decomposition')
-      if (.not. ieee_is_finite(co2) .or. co2 <= 0._RKIND .or. co2 >= 1._RKIND) &
-         call physics_error_fatal('config_colm_co2 must be a positive mole fraction below one')
+      call physics_co2_validate(configs)
       if (dt_pbl /= dt_dyn) call physics_error_fatal('CoLM requires the PBL and dynamics to use the same time step')
 
       current = mpas_get_clock_time(clock,MPAS_NOW,ierr)
@@ -156,7 +155,8 @@ contains
       real(kind=RKIND), pointer :: zgrid(:,:), u(:,:), v(:,:), theta_m(:,:), scalars(:,:,:)
       real(kind=RKIND), pointer :: exner(:,:), pressure_b(:,:), pressure_p(:,:)
       real(kind=RKIND), pointer :: psfc(:), swdown(:), swddir(:), swddif(:), lwdown(:), coszen(:), hpbl(:)
-      real(kind=RKIND), pointer :: conv_precip(:), resolved_precip(:), co2
+      real(kind=RKIND), pointer :: conv_precip(:), resolved_precip(:)
+      real(kind=RKIND) :: co2_vmr
       real(kind=RKIND), pointer :: xland(:), xice(:), tsk(:), snow(:), snowh(:), snowc(:), albbck(:)
       real(kind=RKIND), pointer :: hfx(:), qfx(:), lh(:), albedo(:), emiss(:), znt(:), z0(:)
       real(kind=RKIND), pointer :: t2(:), q2(:), qsfc(:), grdflx(:), ust(:), sfcrunoff(:), udrunoff(:)
@@ -165,7 +165,7 @@ contains
       real(kind=R8KIND), allocatable :: forcing(:,:), surface(:,:), dzs_r8(:,:), tslb_r8(:,:), smois_r8(:,:), sh2o_r8(:,:)
       logical, allocatable :: land(:)
       real(kind=R8KIND) :: height, qv, temperature
-      integer :: start_date(3), end_date(3), i, k, n, nsoil, ierr
+      integer :: start_date(3), end_date(3), curr_year, curr_month, i, k, n, nsoil, ierr
 
       call mpas_pool_get_dimension(mesh,'nCellsSolve',nCellsSolve)
       call mpas_pool_get_dimension(state,'index_qv',index_qv)
@@ -185,7 +185,6 @@ contains
       call mpas_pool_get_array(diag_physics,'glw',lwdown)
       call mpas_pool_get_array(diag_physics,'coszr',coszen)
       call mpas_pool_get_array(diag_physics,'hpbl',hpbl)
-      call mpas_pool_get_config(configs,'config_colm_co2',co2)
       call mpas_pool_get_config(configs,'config_convection_scheme',convection)
       call mpas_pool_get_config(configs,'config_microp_scheme',microphysics)
       call mpas_pool_get_config(configs,'config_sfclayer_scheme',surface_layer)
@@ -232,6 +231,9 @@ contains
       next = current + step
       call colm_clock_date(current,start_date)
       call colm_clock_date(next,end_date)
+      call mpas_get_time(current,YYYY=curr_year,MM=curr_month,ierr=ierr)
+      if (ierr /= 0) call physics_error_fatal('Could not read year/month for shared CO2 lookup')
+      call physics_co2_vmr(configs,curr_year,curr_month,co2_vmr)
 
       n = nCellsSolve
       allocate(land(n),forcing(18,n),surface(20,n))
@@ -249,7 +251,7 @@ contains
          if (microphysics /= 'off') forcing(6,i) = resolved_precip(i)/dt_dyn
          forcing(7:10,i) = real([psfc(i),pressure_b(1,i)+pressure_p(1,i),swdown(i),lwdown(i)],R8KIND)
          forcing(11:13,i) = height
-         forcing(14:16,i) = real([coszen(i),co2,hpbl(i)],R8KIND)
+         forcing(14:16,i) = real([coszen(i),co2_vmr,hpbl(i)],R8KIND)
          if (trim(radt_sw_scheme) == 'rrtmg_sw') then
             forcing(17:18,i) = real([swddir(i),swddif(i)],R8KIND)
          else

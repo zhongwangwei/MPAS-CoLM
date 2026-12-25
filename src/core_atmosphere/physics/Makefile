@@ -20,6 +20,7 @@ OBJS_init = \
 
 OBJS = \
 	mpas_atmphys_camrad_init.o         \
+	mpas_atmphys_co2.o                 \
 	mpas_atmphys_control.o             \
 	mpas_atmphys_driver.o              \
 	mpas_atmphys_driver_cloudiness.o   \
@@ -57,7 +58,7 @@ OBJS = \
 ifeq ($(COLM),1)
 OBJS += mpas_atmphys_driver_lsm_colm.o
 
-mpas_atmphys_driver_lsm_colm.o: mpas_atmphys_constants.o mpas_atmphys_utilities.o mpas_atmphys_vars.o \
+mpas_atmphys_driver_lsm_colm.o: mpas_atmphys_co2.o mpas_atmphys_constants.o mpas_atmphys_utilities.o mpas_atmphys_vars.o \
                                $(COLM_DIR)/libcolm.a
 
 mpas_atmphys_driver.o mpas_atmphys_init.o mpas_atmphys_finalize.o: mpas_atmphys_driver_lsm_colm.o
@@ -159,8 +160,12 @@ mpas_atmphys_driver_pbl.o: \
 	mpas_atmphys_constants.o \
 	mpas_atmphys_vars.o
 
+mpas_atmphys_co2.o: \
+	mpas_atmphys_utilities.o
+
 mpas_atmphys_driver_radiation_lw.o: \
 	mpas_atmphys_camrad_init.o \
+	mpas_atmphys_co2.o \
 	mpas_atmphys_constants.o \
 	mpas_atmphys_driver_radiation_sw.o \
 	mpas_atmphys_manager.o \
@@ -169,6 +174,7 @@ mpas_atmphys_driver_radiation_lw.o: \
 
 mpas_atmphys_driver_radiation_sw.o: \
 	mpas_atmphys_camrad_init.o \
+	mpas_atmphys_co2.o \
 	mpas_atmphys_constants.o \
 	mpas_atmphys_manager.o \
 	mpas_atmphys_rrtmg_swinit.o \
@@ -187,6 +193,7 @@ mpas_atmphys_finalize.o: \
 	mpas_atmphys_lsm_noahmpfinalize.o
 
 mpas_atmphys_init.o: \
+	mpas_atmphys_co2.o \
 	mpas_atmphys_driver_convection.o \
 	mpas_atmphys_driver_lsm.o \
 	mpas_atmphys_driver_microphysics.o \
