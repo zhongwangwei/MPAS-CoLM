@@ -1,7 +1,6 @@
 #include <define.h>
 
 module mpas_colm_exchange
-   use mpi
    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
    use MOD_Precision, only: r8
    use MOD_Const_Physical, only: rgas, stefnc, vonkar
@@ -29,6 +28,8 @@ module mpas_colm_exchange
 #endif
    use mpas_colm_land, only: colm_patch_cell, colm_patch_area, colm_land_prepare_step, &
                              colm_land_river_history
+   use mpas_colm_map, only: colm_map_check_ids, colm_map_forward, colm_map_reverse_sum, &
+                            colm_n_ucell, colm_patch_ucell
    implicit none
    private
    public :: colm_initial_surface, colm_step, colm_soil_profile
@@ -52,29 +53,30 @@ contains
       logical, intent(in) :: land(:)
       real(r8), intent(out) :: surface(20,size(ids))
 
-      integer :: n, i, cell, patch, p, ps, pe, j, snl, lb, ierr
+      integer :: i, u, patch, p, ps, pe, j, snl, lb
       logical :: is_dry_lake
       real(r8) :: area, area_alb, area_z0, broadband, emg, emissivity, tk, tg4, tl, emit_t4, wsum, psum, fsno_c
-      real(r8), allocatable :: active(:), init_buf(:,:)
+      real(r8), allocatable :: land_flag(:,:), u_land(:,:), init_u(:,:), init_mpas(:,:)
 
       if (size(land) /= size(ids) .or. any(ids <= 0)) call CoLM_stop('MPAS-CoLM: invalid owned cell IDs')
+      call colm_map_check_ids(ids)
       surface = -1._r8
-      n = max(0, maxval(ids))
-      call MPI_Allreduce(MPI_IN_PLACE, n, 1, MPI_INTEGER, MPI_MAX, p_comm_glb, ierr)
-      allocate(active(n), init_buf(11,n))
-      active = 0._r8
+      allocate(land_flag(1,size(ids)), u_land(1,colm_n_ucell))
+      allocate(init_u(11,colm_n_ucell), init_mpas(11,size(ids)))
       do i = 1, size(ids)
-         if (land(i)) active(ids(i)) = 1._r8
+         if (land(i)) then
+            land_flag(1,i) = 1._r8
+         else
+            land_flag(1,i) = 0._r8
+         end if
       end do
-      call MPI_Allreduce(MPI_IN_PLACE, active, n, MPI_DOUBLE_PRECISION, MPI_SUM, p_comm_glb, ierr)
-      if (any(active > 1._r8)) call CoLM_stop('MPAS-CoLM: duplicate owned land cell ID')
+      call colm_map_forward(1, land_flag, u_land)
 
-      init_buf = 0._r8
+      init_u = 0._r8
       do patch = 1, size(colm_patch_cell)
-         cell = colm_patch_cell(patch)
-         if (cell <= 0) cycle
-         if (cell > n) call CoLM_stop('MPAS-CoLM: patch cell ID exceeds MPAS mesh')
-         if (active(cell) == 0._r8) cycle
+         u = colm_patch_ucell(patch)
+         if (u <= 0) cycle
+         if (u_land(1,u) == 0._r8) cycle
          area = colm_patch_area(patch)
          if (area <= 0._r8) cycle
 
@@ -85,8 +87,8 @@ contains
             broadband = 0.5_r8 * (alb(1,2,patch) + alb(2,2,patch))
          end if
          if (ieee_is_finite(broadband) .and. broadband > 0._r8 .and. broadband < 1._r8 - 1.e-6_r8) then
-            init_buf(2,cell) = init_buf(2,cell) + area * broadband
-            init_buf(10,cell) = init_buf(10,cell) + area
+            init_u(2,u) = init_u(2,u) + area * broadband
+            init_u(10,u) = init_u(10,u) + area
          end if
 
          is_dry_lake = .false.
@@ -126,7 +128,7 @@ contains
             end if
          end if
          emissivity = min(1._r8, max(emissivity, 0.5_r8))
-         init_buf(3,cell) = init_buf(3,cell) + area * emissivity
+         init_u(3,u) = init_u(3,u) + area * emissivity
 
          ! Compute emitted longwave / stefnc without reflected downwelling LW
          ! so integrated CoLM checkpoints remain consistent with colm_step.
@@ -208,44 +210,44 @@ contains
             end if
          end if
          if (emit_t4 > 0._r8) then
-            init_buf(1,cell) = init_buf(1,cell) + area * emit_t4
-            init_buf(9,cell) = init_buf(9,cell) + area * emissivity
+            init_u(1,u) = init_u(1,u) + area * emit_t4
+            init_u(9,u) = init_u(9,u) + area * emissivity
          end if
 
          if (ieee_is_finite(z0m(patch)) .and. z0m(patch) /= spval .and. z0m(patch) > 0._r8) then
-            init_buf(4,cell) = init_buf(4,cell) + area * z0m(patch)
-            init_buf(11,cell) = init_buf(11,cell) + area
+            init_u(4,u) = init_u(4,u) + area * z0m(patch)
+            init_u(11,u) = init_u(11,u) + area
          end if
 
          if (ieee_is_finite(scv(patch)) .and. scv(patch) /= spval) &
-            init_buf(5,cell) = init_buf(5,cell) + area * max(0._r8, scv(patch))
+            init_u(5,u) = init_u(5,u) + area * max(0._r8, scv(patch))
          if (ieee_is_finite(snowdp(patch)) .and. snowdp(patch) /= spval) &
-            init_buf(6,cell) = init_buf(6,cell) + area * max(0._r8, snowdp(patch))
+            init_u(6,u) = init_u(6,u) + area * max(0._r8, snowdp(patch))
          if (ieee_is_finite(fsno(patch)) .and. fsno(patch) /= spval) &
-            init_buf(7,cell) = init_buf(7,cell) + area * min(1._r8, max(0._r8, fsno(patch)))
-         init_buf(8,cell) = init_buf(8,cell) + area
+            init_u(7,u) = init_u(7,u) + area * min(1._r8, max(0._r8, fsno(patch)))
+         init_u(8,u) = init_u(8,u) + area
       end do
-      call MPI_Allreduce(MPI_IN_PLACE, init_buf, size(init_buf), MPI_DOUBLE_PRECISION, MPI_SUM, p_comm_glb, ierr)
+      call colm_map_reverse_sum(11, init_u, init_mpas)
 
       do i = 1, size(ids)
          if (.not. land(i)) cycle
-         cell = ids(i)
-         area = init_buf(8,cell)
+         area = init_mpas(8,i)
          if (area <= 0._r8) then
-            write(*,*) 'MPAS-CoLM: missing land patches for owned MPAS cell ', cell
+            write(*,*) 'MPAS-CoLM: missing land patches for owned MPAS cell ', ids(i)
             call CoLM_stop('MPAS-CoLM: land surface dataset does not cover the MPAS land mask')
          end if
-         area_alb = init_buf(10,cell)
-         area_z0 = init_buf(11,cell)
-         if (init_buf(1,cell) > 0._r8 .and. init_buf(9,cell) > 0._r8) &
-            surface(4,i) = (init_buf(1,cell)/init_buf(9,cell))**0.25_r8
-         if (area_alb > 0._r8) surface(5,i) = init_buf(2,cell)/area_alb
-         surface(6,i) = init_buf(3,cell)/area
-         if (area_z0 > 0._r8) surface(7,i) = init_buf(4,cell)/area_z0
-         surface(12,i) = init_buf(5,cell)/area
-         surface(13,i) = init_buf(6,cell)/area
-         surface(16,i) = init_buf(7,cell)/area
+         area_alb = init_mpas(10,i)
+         area_z0 = init_mpas(11,i)
+         if (init_mpas(1,i) > 0._r8 .and. init_mpas(9,i) > 0._r8) &
+            surface(4,i) = (init_mpas(1,i)/init_mpas(9,i))**0.25_r8
+         if (area_alb > 0._r8) surface(5,i) = init_mpas(2,i)/area_alb
+         surface(6,i) = init_mpas(3,i)/area
+         if (area_z0 > 0._r8) surface(7,i) = init_mpas(4,i)/area_z0
+         surface(12,i) = init_mpas(5,i)/area
+         surface(13,i) = init_mpas(6,i)/area
+         surface(16,i) = init_mpas(7,i)/area
       end do
+      deallocate(land_flag, u_land, init_u, init_mpas)
    end subroutine colm_initial_surface
 
    ! Atmospheric fields in MPAS cell order, surface fluxes in SI (snow and runoff in mm).
@@ -255,40 +257,38 @@ contains
       real(r8), intent(in) :: dt, forcing(18,size(ids))
       real(r8), intent(inout) :: surface(20,size(ids))
 
-      integer :: n, i, cell, patch, ierr, driver_date(3)
+      integer :: i, u, patch, driver_date(3)
       logical :: update_lai
       real(r8) :: beam(2,2), incoming, zenith, cloud, diffuse, visible, broadband, area, emissivity
       real(r8) :: sw_dir, sw_dif, q_sfc, q_2m, esat, desat, qsat, dqsat
-      real(r8), allocatable :: atmosphere(:,:), flux(:,:)
+      real(r8), allocatable :: mpas_atmo(:,:), atmo_u(:,:), flux_u(:,:), flux_mpas(:,:)
 
-      ! shortcut: replicated cell buffers, replace with a sparse exchange for large meshes.
       if (size(land) /= size(ids) .or. any(ids <= 0)) call CoLM_stop('MPAS-CoLM: invalid owned cell IDs')
       if (.not. ieee_is_finite(dt) .or. dt <= 0._r8) &
          call CoLM_stop('MPAS-CoLM: invalid dynamics time step')
       if (abs(dt - DEF_simulation_time%timestep) > 1.e-6_r8 * max(1._r8, abs(dt))) &
          call CoLM_stop('MPAS-CoLM: MPAS config_dt does not match CoLM DEF_simulation_time%timestep')
-      n = max(0, maxval(ids))
-      call MPI_Allreduce(MPI_IN_PLACE, n, 1, MPI_INTEGER, MPI_MAX, p_comm_glb, ierr)
-      allocate(atmosphere(19,n), flux(22,n))
-      atmosphere = 0._r8
+      call colm_map_check_ids(ids)
+
+      allocate(mpas_atmo(19,size(ids)), atmo_u(19,colm_n_ucell))
+      allocate(flux_u(22,colm_n_ucell), flux_mpas(22,size(ids)))
+      mpas_atmo = 0._r8
       do i = 1, size(ids)
          if (.not. land(i)) cycle
-         atmosphere(1:18,ids(i)) = forcing(:,i)
-         atmosphere(19,ids(i)) = 1._r8
+         mpas_atmo(1:18,i) = forcing(:,i)
+         mpas_atmo(19,i) = 1._r8
       end do
-      call MPI_Allreduce(MPI_IN_PLACE, atmosphere, size(atmosphere), MPI_DOUBLE_PRECISION, MPI_SUM, p_comm_glb, ierr)
-      if (any(atmosphere(19,:) > 1._r8)) call CoLM_stop('MPAS-CoLM: duplicate owned land cell ID')
+      call colm_map_forward(19, mpas_atmo, atmo_u)
 
       call colm_land_prepare_step(start_date, update_lai)
       forcmask_pch = .false.
       do patch = 1, size(colm_patch_cell)
-         cell = colm_patch_cell(patch)
-         if (cell <= 0) cycle
-         if (cell > n) call CoLM_stop('MPAS-CoLM: patch cell ID exceeds MPAS mesh')
-         if (atmosphere(19,cell) == 0._r8) cycle
+         u = colm_patch_ucell(patch)
+         if (u <= 0) cycle
+         if (atmo_u(19,u) == 0._r8) cycle
          forcmask_pch(patch) = .true.
-         if (.not. all(ieee_is_finite(atmosphere(:,cell)))) call CoLM_stop('MPAS-CoLM: nonfinite forcing')
-         associate(a => atmosphere(:,cell))
+         if (.not. all(ieee_is_finite(atmo_u(:,u)))) call CoLM_stop('MPAS-CoLM: nonfinite forcing')
+         associate(a => atmo_u(:,u))
             if (a(7) <= 0 .or. a(8) <= 0 .or. a(3) <= 0 .or. any(a(11:13) <= 0)) &
                call CoLM_stop('MPAS-CoLM: invalid forcing temperature, pressure or height')
             forc_us(patch) = a(1)
@@ -316,9 +316,9 @@ contains
          zenith = coszen(patch)
          cloud = 1._r8
          if (zenith > 0._r8) cloud = (1160._r8*zenith-incoming)/(963._r8*zenith)
-         if (atmosphere(17,cell) >= 0._r8 .and. atmosphere(18,cell) >= 0._r8) then
-            sw_dir = max(atmosphere(17,cell), 0._r8)
-            sw_dif = max(atmosphere(18,cell), 0._r8)
+         if (atmo_u(17,u) >= 0._r8 .and. atmo_u(18,u) >= 0._r8) then
+            sw_dir = max(atmo_u(17,u), 0._r8)
+            sw_dif = max(atmo_u(18,u), 0._r8)
             if (sw_dir + sw_dif > 0._r8) then
                diffuse = min(1._r8, max(0._r8, sw_dif / (sw_dir + sw_dif)))
                cloud = max(0._r8, min(cloud, 1._r8))
@@ -356,13 +356,13 @@ contains
       end if
 #endif
 
-      flux = 0._r8
+      flux_u = 0._r8
       do patch = 1, size(colm_patch_cell)
          if (.not. forcmask_pch(patch)) cycle
-         cell = colm_patch_cell(patch)
+         u = colm_patch_ucell(patch)
          area = colm_patch_area(patch)
          if (rsur(patch) == spval .or. rsub(patch) == spval) then
-            write(*,*) 'MPAS-CoLM: missing runoff at cell ', cell, ' with patch class ', patchclass(patch)
+            write(*,*) 'MPAS-CoLM: missing runoff at cell ', colm_patch_cell(patch), ' with patch class ', patchclass(patch)
             call CoLM_stop('MPAS-CoLM: missing runoff from active land patch')
          end if
          beam(:,1) = [forc_sols(patch), forc_soll(patch)]
@@ -373,8 +373,8 @@ contains
          if (incoming > 0._r8 .and. coszen(patch) > 0.05_r8) then
             broadband = sum(beam*alb(:,:,patch))/incoming
             if (ieee_is_finite(broadband) .and. broadband > 0._r8 .and. broadband < 1._r8 - 1.e-6_r8) then
-               flux(5,cell) = flux(5,cell) + area * broadband
-               flux(20,cell) = flux(20,cell) + area
+               flux_u(5,u) = flux_u(5,u) + area * broadband
+               flux_u(20,u) = flux_u(20,u) + area
             end if
          end if
          emissivity = emis(patch)
@@ -399,48 +399,48 @@ contains
          end if
          q_2m = min(max(q_2m, 0._r8), 0.99_r8)
 
-         flux(1:4,cell) = flux(1:4,cell) + area * &
+         flux_u(1:4,u) = flux_u(1:4,u) + area * &
             [fsena(patch), fevpa(patch), lfevpa(patch), &
              trad(patch)**4 - (1._r8-emissivity)*forc_frl(patch)/stefnc]
-         flux(6:10,cell) = flux(6:10,cell) + area * &
+         flux_u(6:10,u) = flux_u(6:10,u) + area * &
             [emissivity, z0m(patch), tref(patch), q_2m, q_sfc]
-         flux(12:19,cell) = flux(12:19,cell) + area * &
+         flux_u(12:19,u) = flux_u(12:19,u) + area * &
             [scv(patch), snowdp(patch), -fgrnd(patch), ustar(patch)**2, fsno(patch), rsur(patch), rsub(patch), 1._r8]
          if (ieee_is_finite(forc_snow(patch)) .and. forc_snow(patch) /= spval) &
-            flux(21,cell) = flux(21,cell) + area * max(forc_snow(patch), 0._r8)
+            flux_u(21,u) = flux_u(21,u) + area * max(forc_snow(patch), 0._r8)
          if (allocated(qsm)) then
             if (ieee_is_finite(qsm(patch)) .and. qsm(patch) /= spval) &
-               flux(22,cell) = flux(22,cell) + area * max(qsm(patch), 0._r8)
+               flux_u(22,u) = flux_u(22,u) + area * max(qsm(patch), 0._r8)
          end if
       end do
-      call MPI_Allreduce(MPI_IN_PLACE, flux, size(flux), MPI_DOUBLE_PRECISION, MPI_SUM, p_comm_glb, ierr)
+      call colm_map_reverse_sum(22, flux_u, flux_mpas)
 
       do i = 1, size(ids)
          if (.not. land(i)) cycle
-         cell = ids(i)
-         area = flux(19,cell)
+         area = flux_mpas(19,i)
          if (area <= 0._r8) then
-            write(*,*) 'MPAS-CoLM: missing land patches for owned MPAS cell ', cell
+            write(*,*) 'MPAS-CoLM: missing land patches for owned MPAS cell ', ids(i)
             call CoLM_stop('MPAS-CoLM: land surface dataset does not cover the MPAS land mask')
          end if
-         if (.not. all(ieee_is_finite(flux(:,cell)))) call CoLM_stop('MPAS-CoLM: nonfinite surface flux')
-         if (flux(4,cell) <= 0._r8 .or. flux(6,cell) <= 0._r8) &
+         if (.not. all(ieee_is_finite(flux_mpas(:,i)))) call CoLM_stop('MPAS-CoLM: nonfinite surface flux')
+         if (flux_mpas(4,i) <= 0._r8 .or. flux_mpas(6,i) <= 0._r8) &
             call CoLM_stop('MPAS-CoLM: invalid emitted longwave or emissivity')
-         surface(1:10,i) = flux(1:10,cell)/area
+         surface(1:10,i) = flux_mpas(1:10,i)/area
          ! MPAS applies emissivity and reflects downwelling longwave separately.
-         surface(4,i) = (flux(4,cell)/flux(6,cell))**0.25_r8
-         if (flux(20,cell) >= 0.5_r8 * area) then
-            surface(5,i) = flux(5,cell)/flux(20,cell)
+         surface(4,i) = (flux_mpas(4,i)/flux_mpas(6,i))**0.25_r8
+         if (flux_mpas(20,i) >= 0.5_r8 * area) then
+            surface(5,i) = flux_mpas(5,i)/flux_mpas(20,i)
          else
             surface(5,i) = -1._r8
          end if
-         surface(12:18,i) = flux(12:18,cell)/area
+         surface(12:18,i) = flux_mpas(12:18,i)/area
          ! Aggregate momentum flux ustar**2 to stay consistent with PBL surface stress.
          surface(15,i) = sqrt(max(surface(15,i), 0._r8))
          ! Accumulated snowfall and snowmelt rates [kg m-2 s-1].
-         surface(19,i) = flux(21,cell)/area
-         surface(20,i) = flux(22,cell)/area
+         surface(19,i) = flux_mpas(21,i)/area
+         surface(20,i) = flux_mpas(22,i)/area
       end do
+      deallocate(mpas_atmo, atmo_u, flux_u, flux_mpas)
    end subroutine colm_step
 
    ! Map CoLM 10-layer soil temperature and moisture onto MPAS soil layers via
@@ -451,10 +451,10 @@ contains
       real(r8), intent(in) :: dzs(:,:)
       real(r8), intent(out) :: tslb(size(dzs,1),size(ids)), smois(size(dzs,1),size(ids)), sh2o(size(dzs,1),size(ids))
 
-      integer :: nsoil, n, i, k, j, cell, patch, ierr
+      integer :: nsoil, i, k, j, u, patch, base
       real(r8) :: area, z_m_top, z_m_bot, z_c_top, z_c_bot, ov
       real(r8) :: w_t, s_t, w_m, s_smois, s_sh2o, wliq, wice, theta_l, theta_t
-      real(r8), allocatable :: active(:), dzs_glb(:,:), soil_buf(:,:,:)
+      real(r8), allocatable :: mpas_dzs(:,:), dzs_u(:,:), soil_u(:,:), soil_mpas(:,:)
 
       tslb = -1._r8
       smois = -1._r8
@@ -463,36 +463,33 @@ contains
       if (nsoil <= 0) return
       if (size(dzs, 2) /= size(ids) .or. size(land) /= size(ids) .or. any(ids <= 0)) &
          call CoLM_stop('MPAS-CoLM: invalid soil profile arguments')
+      call colm_map_check_ids(ids)
 
-      n = max(0, maxval(ids))
-      call MPI_Allreduce(MPI_IN_PLACE, n, 1, MPI_INTEGER, MPI_MAX, p_comm_glb, ierr)
-      allocate(active(n), dzs_glb(nsoil,n), soil_buf(4,nsoil,n))
-      active = 0._r8
-      dzs_glb = 0._r8
-      soil_buf = 0._r8
+      allocate(mpas_dzs(nsoil+1,size(ids)), dzs_u(nsoil+1,colm_n_ucell))
+      allocate(soil_u(4*nsoil,colm_n_ucell), soil_mpas(4*nsoil,size(ids)))
+      mpas_dzs = 0._r8
+      soil_u = 0._r8
       do i = 1, size(ids)
          if (.not. land(i)) cycle
-         active(ids(i)) = 1._r8
-         dzs_glb(:,ids(i)) = dzs(:,i)
+         mpas_dzs(1:nsoil,i) = dzs(:,i)
+         mpas_dzs(nsoil+1,i) = 1._r8
       end do
-      call MPI_Allreduce(MPI_IN_PLACE, active, n, MPI_DOUBLE_PRECISION, MPI_SUM, p_comm_glb, ierr)
-      if (any(active > 1._r8)) call CoLM_stop('MPAS-CoLM: duplicate owned land cell ID')
-      call MPI_Allreduce(MPI_IN_PLACE, dzs_glb, size(dzs_glb), MPI_DOUBLE_PRECISION, MPI_SUM, p_comm_glb, ierr)
+      call colm_map_forward(nsoil+1, mpas_dzs, dzs_u)
 
       if (p_is_worker .and. allocated(t_soisno) .and. allocated(wliq_soisno) .and. allocated(wice_soisno)) then
          do patch = 1, size(colm_patch_cell)
             if (.not. forcmask_pch(patch)) cycle
             if (patchtype(patch) >= 4) cycle ! skip lake and ocean
-            cell = colm_patch_cell(patch)
-            if (cell <= 0 .or. cell > n) cycle
-            if (active(cell) == 0._r8) cycle
+            u = colm_patch_ucell(patch)
+            if (u <= 0) cycle
+            if (dzs_u(nsoil+1,u) == 0._r8) cycle
             area = colm_patch_area(patch)
             if (area <= 0._r8) cycle
 
             z_m_top = 0._r8
             do k = 1, nsoil
-               if (dzs_glb(k,cell) <= 0._r8) exit
-               z_m_bot = z_m_top + dzs_glb(k,cell)
+               if (dzs_u(k,u) <= 0._r8) exit
+               z_m_bot = z_m_top + dzs_u(k,u)
                w_t = 0._r8; s_t = 0._r8
                w_m = 0._r8; s_smois = 0._r8; s_sh2o = 0._r8
 
@@ -524,29 +521,31 @@ contains
                end do
 
                if (w_t > 0._r8 .and. w_m > 0._r8) then
-                  soil_buf(1,k,cell) = soil_buf(1,k,cell) + area * (s_t / w_t)
-                  soil_buf(2,k,cell) = soil_buf(2,k,cell) + area * (s_smois / w_m)
-                  soil_buf(3,k,cell) = soil_buf(3,k,cell) + area * min(s_sh2o / w_m, s_smois / w_m)
-                  soil_buf(4,k,cell) = soil_buf(4,k,cell) + area
+                  base = 4 * (k - 1)
+                  soil_u(base+1,u) = soil_u(base+1,u) + area * (s_t / w_t)
+                  soil_u(base+2,u) = soil_u(base+2,u) + area * (s_smois / w_m)
+                  soil_u(base+3,u) = soil_u(base+3,u) + area * min(s_sh2o / w_m, s_smois / w_m)
+                  soil_u(base+4,u) = soil_u(base+4,u) + area
                end if
                z_m_top = z_m_bot
             end do
          end do
       end if
 
-      call MPI_Allreduce(MPI_IN_PLACE, soil_buf, size(soil_buf), MPI_DOUBLE_PRECISION, MPI_SUM, p_comm_glb, ierr)
+      call colm_map_reverse_sum(4*nsoil, soil_u, soil_mpas)
       do i = 1, size(ids)
          if (.not. land(i)) cycle
-         cell = ids(i)
          do k = 1, nsoil
-            area = soil_buf(4,k,cell)
+            base = 4 * (k - 1)
+            area = soil_mpas(base+4,i)
             if (area <= 0._r8) cycle
-            if (all(ieee_is_finite(soil_buf(1:3,k,cell)))) then
-               tslb(k,i) = soil_buf(1,k,cell) / area
-               smois(k,i) = soil_buf(2,k,cell) / area
-               sh2o(k,i) = min(soil_buf(3,k,cell) / area, smois(k,i))
+            if (all(ieee_is_finite(soil_mpas(base+1:base+3,i)))) then
+               tslb(k,i) = soil_mpas(base+1,i) / area
+               smois(k,i) = soil_mpas(base+2,i) / area
+               sh2o(k,i) = min(soil_mpas(base+3,i) / area, smois(k,i))
             end if
          end do
       end do
+      deallocate(mpas_dzs, dzs_u, soil_u, soil_mpas)
    end subroutine colm_soil_profile
 end module mpas_colm_exchange

@@ -54,6 +54,8 @@ module mpas_colm_land
       grid_riverlake_flow_final, flood_depth_patch, flood_fraction_patch, &
       flood_evap_patch, flood_infil_patch
 #endif
+   use mpas_colm_map, only: colm_map_init, colm_map_forward, colm_map_finalize, &
+      colm_n_ucell, colm_patch_ucell
 
    implicit none
    private
@@ -71,8 +73,8 @@ contains
       character(len=*), intent(in) :: namelist_path
       integer, intent(in) :: comm, date(3), ids(:)
       logical, intent(in) :: land(:)
-      integer :: month, mday, patch, element, ipixel, ilat, ilon, i, n, ierr
-      integer, allocatable :: active(:)
+      integer :: month, mday, patch, element, ipixel, ilat, ilon, i, u
+      real(r8), allocatable :: land_flag(:,:), u_land(:,:)
 
       call spmd_init(comm)
 #ifndef FLAT_SPMD
@@ -169,21 +171,24 @@ contains
       end do
 
       if (size(land) /= size(ids) .or. any(ids <= 0)) call CoLM_stop('MPAS-CoLM: invalid owned cell IDs')
-      n = 0
-      if (size(ids) > 0) n = maxval(ids)
-      call MPI_Allreduce(MPI_IN_PLACE, n, 1, MPI_INTEGER, MPI_MAX, p_comm_glb, ierr)
-      allocate(active(n), source=0)
+      call colm_map_init(ids, colm_patch_cell)
+      allocate(land_flag(1, size(ids)), u_land(1, colm_n_ucell))
       do i = 1, size(ids)
-         if (land(i)) active(ids(i)) = 1
+         if (land(i)) then
+            land_flag(1, i) = 1._r8
+         else
+            land_flag(1, i) = 0._r8
+         end if
       end do
-      call MPI_Allreduce(MPI_IN_PLACE, active, n, MPI_INTEGER, MPI_SUM, p_comm_glb, ierr)
-      if (any(active > 1)) call CoLM_stop('MPAS-CoLM: duplicate owned land cell ID')
+      call colm_map_forward(1, land_flag, u_land)
+      forcmask_pch = .false.
       do patch = 1, numpatch
-         if (colm_patch_cell(patch) <= 0) cycle
-         if (colm_patch_cell(patch) > n) call CoLM_stop('MPAS-CoLM: patch cell ID exceeds MPAS mesh')
-         if (active(colm_patch_cell(patch)) > 0) forcmask_pch(patch) = .true.
+         u = colm_patch_ucell(patch)
+         if (u > 0) then
+            if (u_land(1, u) > 0.5_r8) forcmask_pch(patch) = .true.
+         end if
       end do
-      deallocate(active)
+      deallocate(land_flag, u_land)
 
 #ifdef GridRiverLakeFlow
       if (DEF_use_gridriverlakeflow) then
@@ -339,6 +344,7 @@ contains
       call mesh_free_mem()
       call opt_baseflow_final()
       call mt_runtime_registry_final()
+      call colm_map_finalize()
       deallocate(forcmask_pch, colm_patch_cell, colm_patch_area)
       call spmd_exit()
    end subroutine colm_land_finalize

@@ -584,12 +584,13 @@ endif
 
 # ------ Target 5: static library for MPAS --------
 OBJS_PHYSICS = $(OBJS_SHARED) $(OBJS_MT_CONFIG) $(OBJS_BASIC) $(filter-out CoLM.o,$(OBJS_MAIN))
-OBJS_COUPLER = mpas_colm_land.o mpas_colm_exchange.o
+OBJS_COUPLER = mpas_colm_map.o mpas_colm_land.o mpas_colm_exchange.o
 
 $(OBJS_COUPLER): %.o: %.F90 $(HEADER) $(OBJS_PHYSICS) | mkdir_build
 	$(FF) -c $(FOPTS) $(INCLUDE_DIR) -o .bld/$@ $< $(MOD_CMD).bld
 
-mpas_colm_exchange.o: mpas_colm_land.o
+mpas_colm_land.o: mpas_colm_map.o
+mpas_colm_exchange.o: mpas_colm_map.o mpas_colm_land.o
 
 BUILD_FLAGS_STAMP := .bld/.build_flags
 BUILD_FLAGS_VALUE := FF=$(FF)|FOPTS=$(FOPTS)|CC=$(CC)|CFLAGS=$(CFLAGS)|INCLUDE_DIR=$(INCLUDE_DIR)
