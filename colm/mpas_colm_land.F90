@@ -48,6 +48,8 @@ module mpas_colm_land
    use MOD_Grid_Reservoir, only: reservoir_init
    use MOD_Grid_RiverLakeHist, only: hist_grid_riverlake_init, hist_grid_riverlake_out, &
       hist_grid_riverlake_final, flush_acc_fluxes_riverlake
+   use MOD_Grid_RiverLakeHistState, only: acctime_ucat
+   use MOD_HistAccRestart, only: read_river_hist_acc_restart, write_river_hist_acc_restart
    use MOD_Grid_RiverLakeFlow, only: grid_riverlake_flow_init, allocate_flood_patch, &
       grid_riverlake_flow_final, flood_depth_patch, flood_fraction_patch, &
       flood_evap_patch, flood_infil_patch
@@ -187,6 +189,7 @@ contains
       if (DEF_use_gridriverlakeflow) then
          call hist_grid_riverlake_init('UnitCat')
          call grid_riverlake_flow_init(date(1), .false.)
+         call read_river_hist_acc_restart(date)
          river_hist_file_last = ''
       else
          call allocate_flood_patch()
@@ -238,8 +241,8 @@ contains
       character(len=32) :: freq_upper, groupby_upper
       character(len=16) :: cdate
       character(len=256) :: file_hist
-      integer :: month, mday
-      logical :: lwrite, is_first
+      integer :: month, mday, ierr
+      logical :: lwrite, is_first, has_acc
 
       if (.not. DEF_use_gridriverlakeflow) return
 
@@ -249,7 +252,12 @@ contains
          call flush_acc_fluxes_riverlake()
          return
       case ('TIMESTEP')
-         lwrite = .true.
+         has_acc = .false.
+         if (p_is_worker .and. allocated(acctime_ucat)) then
+            has_acc = any(acctime_ucat > 0._r8)
+         end if
+         call MPI_Allreduce(MPI_IN_PLACE, has_acc, 1, MPI_LOGICAL, MPI_LOR, p_comm_glb, ierr)
+         lwrite = has_acc
       case ('HOURLY')
          lwrite = isendofhour(driver_date, dt)
       case ('DAILY')
@@ -307,6 +315,11 @@ contains
       call colm_land_prepare_step(date, update_lai)
 #endif
       call write_timevariables(date, DEF_LC_YEAR, DEF_CASE_NAME, DEF_dir_restart)
+#ifdef GridRiverLakeFlow
+      if (DEF_use_gridriverlakeflow) then
+         call write_river_hist_acc_restart(date)
+      end if
+#endif
    end subroutine colm_land_restart
 
    subroutine colm_land_finalize()

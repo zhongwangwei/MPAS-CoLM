@@ -9,7 +9,8 @@ module mpas_colm_exchange
    use MOD_Namelist, only: DEF_URBAN_RUN, DEF_USE_PFT, DEF_USE_PC, DEF_SPLIT_SOILSNOW, &
                            DEF_USE_Dynamic_Lake, DEF_USE_GridRiverLakeFlow, DEF_aerosol_readin, &
                            DEF_simulation_time
-   use MOD_Vars_Global, only: spval, maxsnl
+   use MOD_Vars_Global, only: spval, maxsnl, nl_soil, dz_soi, zi_soi
+   use MOD_Const_Physical, only: denh2o
    use MOD_Vars_TimeInvariants, only: patchclass, patchtype
    use MOD_LandPFT, only: patch_pft_s, patch_pft_e
    use MOD_Vars_PFTimeInvariants, only: pftfrac
@@ -17,7 +18,7 @@ module mpas_colm_exchange
    use MOD_Forcing, only: forcmask_pch
    use MOD_Qsadv, only: qsadv
    use MOD_Vars_1DForcing
-   use MOD_Vars_1DFluxes, only: fsena, fevpa, lfevpa, fgrnd, rsur, rsub, oroflag
+   use MOD_Vars_1DFluxes, only: fsena, fevpa, lfevpa, fgrnd, rsur, rsub, oroflag, qsm
    use MOD_Vars_TimeVariables, only: coszen, alb, trad, emis, z0m, tref, qref, scv, snowdp, ustar, fsno, fq, lai, sai, thermk, &
                                      t_grnd, tleaf, t_soisno, wliq_soisno, wice_soisno, wdsrf, zwt
    use MOD_Vars_PFTimeVariables, only: thermk_p, tleaf_p
@@ -30,7 +31,7 @@ module mpas_colm_exchange
                              colm_land_river_history
    implicit none
    private
-   public :: colm_initial_surface, colm_step
+   public :: colm_initial_surface, colm_step, colm_soil_profile
 
    interface
       subroutine CoLMDRIVER(idate, deltim, dolai, doalb, dosst, oro, istep_in)
@@ -49,7 +50,7 @@ contains
    subroutine colm_initial_surface(ids, land, surface)
       integer, intent(in) :: ids(:)
       logical, intent(in) :: land(:)
-      real(r8), intent(out) :: surface(18,size(ids))
+      real(r8), intent(out) :: surface(20,size(ids))
 
       integer :: n, i, cell, patch, p, ps, pe, j, snl, lb, ierr
       logical :: is_dry_lake
@@ -252,7 +253,7 @@ contains
       integer, intent(in) :: start_date(3), end_date(3), ids(:)
       logical, intent(in) :: land(:)
       real(r8), intent(in) :: dt, forcing(18,size(ids))
-      real(r8), intent(inout) :: surface(18,size(ids))
+      real(r8), intent(inout) :: surface(20,size(ids))
 
       integer :: n, i, cell, patch, ierr, driver_date(3)
       logical :: update_lai
@@ -268,7 +269,7 @@ contains
          call CoLM_stop('MPAS-CoLM: MPAS config_dt does not match CoLM DEF_simulation_time%timestep')
       n = max(0, maxval(ids))
       call MPI_Allreduce(MPI_IN_PLACE, n, 1, MPI_INTEGER, MPI_MAX, p_comm_glb, ierr)
-      allocate(atmosphere(19,n), flux(20,n))
+      allocate(atmosphere(19,n), flux(22,n))
       atmosphere = 0._r8
       do i = 1, size(ids)
          if (.not. land(i)) cycle
@@ -344,6 +345,7 @@ contains
       call adj2end(driver_date)
       if (p_is_worker .and. size(colm_patch_cell) > 0) then
          call mt_reset_rnof_step()
+         if (allocated(qsm)) qsm = 0._r8
          oroflag = 1._r8
          call CoLMDRIVER(driver_date, dt, update_lai, .true., .false., oroflag)
       end if
@@ -404,6 +406,12 @@ contains
             [emissivity, z0m(patch), tref(patch), q_2m, q_sfc]
          flux(12:19,cell) = flux(12:19,cell) + area * &
             [scv(patch), snowdp(patch), -fgrnd(patch), ustar(patch)**2, fsno(patch), rsur(patch), rsub(patch), 1._r8]
+         if (ieee_is_finite(forc_snow(patch)) .and. forc_snow(patch) /= spval) &
+            flux(21,cell) = flux(21,cell) + area * max(forc_snow(patch), 0._r8)
+         if (allocated(qsm)) then
+            if (ieee_is_finite(qsm(patch)) .and. qsm(patch) /= spval) &
+               flux(22,cell) = flux(22,cell) + area * max(qsm(patch), 0._r8)
+         end if
       end do
       call MPI_Allreduce(MPI_IN_PLACE, flux, size(flux), MPI_DOUBLE_PRECISION, MPI_SUM, p_comm_glb, ierr)
 
@@ -429,6 +437,116 @@ contains
          surface(12:18,i) = flux(12:18,cell)/area
          ! Aggregate momentum flux ustar**2 to stay consistent with PBL surface stress.
          surface(15,i) = sqrt(max(surface(15,i), 0._r8))
+         ! Accumulated snowfall and snowmelt rates [kg m-2 s-1].
+         surface(19,i) = flux(21,cell)/area
+         surface(20,i) = flux(22,cell)/area
       end do
    end subroutine colm_step
+
+   ! Map CoLM 10-layer soil temperature and moisture onto MPAS soil layers via
+   ! exact vertical thickness-overlap weighting (skipping lakes and ocean).
+   subroutine colm_soil_profile(ids, land, dzs, tslb, smois, sh2o)
+      integer, intent(in) :: ids(:)
+      logical, intent(in) :: land(:)
+      real(r8), intent(in) :: dzs(:,:)
+      real(r8), intent(out) :: tslb(size(dzs,1),size(ids)), smois(size(dzs,1),size(ids)), sh2o(size(dzs,1),size(ids))
+
+      integer :: nsoil, n, i, k, j, cell, patch, ierr
+      real(r8) :: area, z_m_top, z_m_bot, z_c_top, z_c_bot, ov
+      real(r8) :: w_t, s_t, w_m, s_smois, s_sh2o, wliq, wice, theta_l, theta_t
+      real(r8), allocatable :: active(:), dzs_glb(:,:), soil_buf(:,:,:)
+
+      tslb = -1._r8
+      smois = -1._r8
+      sh2o = -1._r8
+      nsoil = size(dzs, 1)
+      if (nsoil <= 0) return
+      if (size(dzs, 2) /= size(ids) .or. size(land) /= size(ids) .or. any(ids <= 0)) &
+         call CoLM_stop('MPAS-CoLM: invalid soil profile arguments')
+
+      n = max(0, maxval(ids))
+      call MPI_Allreduce(MPI_IN_PLACE, n, 1, MPI_INTEGER, MPI_MAX, p_comm_glb, ierr)
+      allocate(active(n), dzs_glb(nsoil,n), soil_buf(4,nsoil,n))
+      active = 0._r8
+      dzs_glb = 0._r8
+      soil_buf = 0._r8
+      do i = 1, size(ids)
+         if (.not. land(i)) cycle
+         active(ids(i)) = 1._r8
+         dzs_glb(:,ids(i)) = dzs(:,i)
+      end do
+      call MPI_Allreduce(MPI_IN_PLACE, active, n, MPI_DOUBLE_PRECISION, MPI_SUM, p_comm_glb, ierr)
+      if (any(active > 1._r8)) call CoLM_stop('MPAS-CoLM: duplicate owned land cell ID')
+      call MPI_Allreduce(MPI_IN_PLACE, dzs_glb, size(dzs_glb), MPI_DOUBLE_PRECISION, MPI_SUM, p_comm_glb, ierr)
+
+      if (p_is_worker .and. allocated(t_soisno) .and. allocated(wliq_soisno) .and. allocated(wice_soisno)) then
+         do patch = 1, size(colm_patch_cell)
+            if (.not. forcmask_pch(patch)) cycle
+            if (patchtype(patch) >= 4) cycle ! skip lake and ocean
+            cell = colm_patch_cell(patch)
+            if (cell <= 0 .or. cell > n) cycle
+            if (active(cell) == 0._r8) cycle
+            area = colm_patch_area(patch)
+            if (area <= 0._r8) cycle
+
+            z_m_top = 0._r8
+            do k = 1, nsoil
+               if (dzs_glb(k,cell) <= 0._r8) exit
+               z_m_bot = z_m_top + dzs_glb(k,cell)
+               w_t = 0._r8; s_t = 0._r8
+               w_m = 0._r8; s_smois = 0._r8; s_sh2o = 0._r8
+
+               do j = 1, nl_soil
+                  if (j == 1) then
+                     z_c_top = 0._r8
+                  else
+                     z_c_top = zi_soi(j-1)
+                  end if
+                  z_c_bot = zi_soi(j)
+                  ov = max(0._r8, min(z_m_bot, z_c_bot) - max(z_m_top, z_c_top))
+                  if (ov <= 0._r8 .or. dz_soi(j) <= 0._r8) cycle
+
+                  if (ieee_is_finite(t_soisno(j,patch)) .and. t_soisno(j,patch) /= spval .and. &
+                      t_soisno(j,patch) > 0._r8) then
+                     s_t = s_t + ov * t_soisno(j,patch)
+                     w_t = w_t + ov
+                  end if
+                  if (ieee_is_finite(wliq_soisno(j,patch)) .and. wliq_soisno(j,patch) /= spval .and. &
+                      ieee_is_finite(wice_soisno(j,patch)) .and. wice_soisno(j,patch) /= spval) then
+                     wliq = max(wliq_soisno(j,patch), 0._r8)
+                     wice = max(wice_soisno(j,patch), 0._r8)
+                     theta_l = wliq / (denh2o * dz_soi(j))
+                     theta_t = (wliq + wice) / (denh2o * dz_soi(j))
+                     s_sh2o = s_sh2o + ov * theta_l
+                     s_smois = s_smois + ov * theta_t
+                     w_m = w_m + ov
+                  end if
+               end do
+
+               if (w_t > 0._r8 .and. w_m > 0._r8) then
+                  soil_buf(1,k,cell) = soil_buf(1,k,cell) + area * (s_t / w_t)
+                  soil_buf(2,k,cell) = soil_buf(2,k,cell) + area * (s_smois / w_m)
+                  soil_buf(3,k,cell) = soil_buf(3,k,cell) + area * min(s_sh2o / w_m, s_smois / w_m)
+                  soil_buf(4,k,cell) = soil_buf(4,k,cell) + area
+               end if
+               z_m_top = z_m_bot
+            end do
+         end do
+      end if
+
+      call MPI_Allreduce(MPI_IN_PLACE, soil_buf, size(soil_buf), MPI_DOUBLE_PRECISION, MPI_SUM, p_comm_glb, ierr)
+      do i = 1, size(ids)
+         if (.not. land(i)) cycle
+         cell = ids(i)
+         do k = 1, nsoil
+            area = soil_buf(4,k,cell)
+            if (area <= 0._r8) cycle
+            if (all(ieee_is_finite(soil_buf(1:3,k,cell)))) then
+               tslb(k,i) = soil_buf(1,k,cell) / area
+               smois(k,i) = soil_buf(2,k,cell) / area
+               sh2o(k,i) = min(soil_buf(3,k,cell) / area, smois(k,i))
+            end if
+         end do
+      end do
+   end subroutine colm_soil_profile
 end module mpas_colm_exchange

@@ -8,7 +8,7 @@ module mpas_atmphys_driver_lsm_colm
    use mpas_atmphys_utilities, only: physics_error_fatal, physics_message
    use mpas_atmphys_vars, only: dt_dyn, dt_pbl, xice_threshold
    use mpas_colm_land, only: colm_land_init
-   use mpas_colm_exchange, only: colm_initial_surface, colm_step
+   use mpas_colm_exchange, only: colm_initial_surface, colm_step, colm_soil_profile
    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
    implicit none
    private
@@ -40,9 +40,10 @@ contains
       logical, pointer :: explicit_decomp, do_restart
       real(kind=RKIND), pointer :: co2, xland(:), xice(:), tsk(:), snow(:), snowh(:), snowc(:)
       real(kind=RKIND), pointer :: albedo(:), albbck(:), emiss(:), znt(:), z0(:)
-      real(kind=R8KIND), allocatable :: surface(:,:)
+      real(kind=RKIND), pointer :: dzs(:,:), tslb(:,:), smois(:,:), sh2o(:,:)
+      real(kind=R8KIND), allocatable :: surface(:,:), dzs_r8(:,:), tslb_r8(:,:), smois_r8(:,:), sh2o_r8(:,:)
       logical, allocatable :: land(:)
-      integer :: current_date(3), next_date(3), ierr, comm, i, n
+      integer :: current_date(3), next_date(3), ierr, comm, i, k, n, nsoil
 
       call mpas_pool_get_config(configs,'config_colm_namelist',namelist_path)
       call mpas_pool_get_config(configs,'config_colm_co2',co2)
@@ -90,7 +91,7 @@ contains
          call mpas_pool_get_array(diag_physics,'znt',znt)
          call mpas_pool_get_array(diag_physics,'z0',z0)
 
-         allocate(surface(18,n))
+         allocate(surface(20,n))
          call colm_initial_surface(ids(1:n),land,surface)
          do i = 1, n
             if (.not. land(i)) cycle
@@ -112,6 +113,22 @@ contains
             if (surface(12,i) >= 0._R8KIND) snow(i) = surface(12,i)
             if (surface(13,i) >= 0._R8KIND) snowh(i) = surface(13,i)
             if (surface(16,i) >= 0._R8KIND) snowc(i) = surface(16,i)
+         end do
+         call mpas_pool_get_array(sfc_input,'dzs',dzs)
+         call mpas_pool_get_array(sfc_input,'tslb',tslb)
+         call mpas_pool_get_array(sfc_input,'smois',smois)
+         call mpas_pool_get_array(sfc_input,'sh2o',sh2o)
+         nsoil = size(dzs,1)
+         allocate(dzs_r8(nsoil,n),tslb_r8(nsoil,n),smois_r8(nsoil,n),sh2o_r8(nsoil,n))
+         dzs_r8 = real(dzs(:,1:n),R8KIND)
+         call colm_soil_profile(ids(1:n),land,dzs_r8,tslb_r8,smois_r8,sh2o_r8)
+         do i = 1, n
+            if (.not. land(i)) cycle
+            do k = 1, nsoil
+               if (tslb_r8(k,i) > 0._R8KIND) tslb(k,i) = tslb_r8(k,i)
+               if (smois_r8(k,i) >= 0._R8KIND) smois(k,i) = smois_r8(k,i)
+               if (sh2o_r8(k,i) >= 0._R8KIND) sh2o(k,i) = sh2o_r8(k,i)
+            end do
          end do
       else
          do i = 1, n
@@ -143,11 +160,12 @@ contains
       real(kind=RKIND), pointer :: xland(:), xice(:), tsk(:), snow(:), snowh(:), snowc(:), albbck(:)
       real(kind=RKIND), pointer :: hfx(:), qfx(:), lh(:), albedo(:), emiss(:), znt(:), z0(:)
       real(kind=RKIND), pointer :: t2(:), q2(:), qsfc(:), grdflx(:), ust(:), sfcrunoff(:), udrunoff(:)
+      real(kind=RKIND), pointer :: acsnow(:), acsnom(:), dzs(:,:), tslb(:,:), smois(:,:), sh2o(:,:)
       character(len=StrKIND), pointer :: convection, microphysics, surface_layer, radt_sw_scheme
-      real(kind=R8KIND), allocatable :: forcing(:,:), surface(:,:)
+      real(kind=R8KIND), allocatable :: forcing(:,:), surface(:,:), dzs_r8(:,:), tslb_r8(:,:), smois_r8(:,:), sh2o_r8(:,:)
       logical, allocatable :: land(:)
       real(kind=R8KIND) :: height, qv, temperature
-      integer :: start_date(3), end_date(3), i, n, ierr
+      integer :: start_date(3), end_date(3), i, k, n, nsoil, ierr
 
       call mpas_pool_get_dimension(mesh,'nCellsSolve',nCellsSolve)
       call mpas_pool_get_dimension(state,'index_qv',index_qv)
@@ -200,6 +218,12 @@ contains
       call mpas_pool_get_array(diag_physics,'ust',ust)
       call mpas_pool_get_array(diag_physics,'sfcrunoff',sfcrunoff)
       call mpas_pool_get_array(diag_physics,'udrunoff',udrunoff)
+      call mpas_pool_get_array(diag_physics,'acsnow',acsnow)
+      call mpas_pool_get_array(diag_physics,'acsnom',acsnom)
+      call mpas_pool_get_array(sfc_input,'dzs',dzs)
+      call mpas_pool_get_array(sfc_input,'tslb',tslb)
+      call mpas_pool_get_array(sfc_input,'smois',smois)
+      call mpas_pool_get_array(sfc_input,'sh2o',sh2o)
 
       current = mpas_get_clock_time(clock,MPAS_NOW,ierr)
       if (ierr /= 0) call physics_error_fatal('Could not read the MPAS clock for the CoLM step')
@@ -210,7 +234,7 @@ contains
       call colm_clock_date(next,end_date)
 
       n = nCellsSolve
-      allocate(land(n),forcing(18,n),surface(18,n))
+      allocate(land(n),forcing(18,n),surface(20,n))
       land = xland(1:n) <= 1.5_RKIND .and. xice(1:n) < xice_threshold
       forcing = 0._R8KIND
       surface = 0._R8KIND
@@ -269,6 +293,20 @@ contains
          snowc(i) = surface(16,i)
          sfcrunoff(i) = sfcrunoff(i) + surface(17,i)*dt_dyn
          udrunoff(i) = udrunoff(i) + surface(18,i)*dt_dyn
+         if (surface(19,i) >= 0._R8KIND) acsnow(i) = acsnow(i) + surface(19,i)*dt_dyn
+         if (surface(20,i) >= 0._R8KIND) acsnom(i) = acsnom(i) + surface(20,i)*dt_dyn
+      end do
+      nsoil = size(dzs,1)
+      allocate(dzs_r8(nsoil,n),tslb_r8(nsoil,n),smois_r8(nsoil,n),sh2o_r8(nsoil,n))
+      dzs_r8 = real(dzs(:,1:n),R8KIND)
+      call colm_soil_profile(ids(1:n),land,dzs_r8,tslb_r8,smois_r8,sh2o_r8)
+      do i = 1, n
+         if (.not. land(i)) cycle
+         do k = 1, nsoil
+            if (tslb_r8(k,i) > 0._R8KIND) tslb(k,i) = tslb_r8(k,i)
+            if (smois_r8(k,i) >= 0._R8KIND) smois(k,i) = smois_r8(k,i)
+            if (sh2o_r8(k,i) >= 0._R8KIND) sh2o(k,i) = sh2o_r8(k,i)
+         end do
       end do
    end subroutine driver_lsm_colm
 

@@ -2379,9 +2379,9 @@
                      description="Path to the CoLM case namelist for sf_colm"
                      possible_values="A readable CoLM namelist path"/>
 
-                <nml_option name="config_colm_co2" type="real" default_value="0.000420" in_defaults="false"
+                <nml_option name="config_colm_co2" type="real" default_value="0.000379" in_defaults="false"
                      units="mol mol^{-1}"
-                     description="Atmospheric CO2 mole fraction passed to CoLM"
+                     description="Atmospheric CO2 mole fraction passed to CoLM (default matches RRTMG 379 ppmv)"
                      possible_values="A positive mole fraction below one"/>
 
                 <nml_option name="config_pbl_scheme" type="character" default_value="suite" in_defaults="false"
@@ -3049,7 +3049,7 @@
                      description="10-meter meridional wind"/>
 
                 <var name="q2" type="real" dimensions="nCells Time" packages="sfclayer" units="kg kg^{-1}"
-                     description="2-meter specific humidity"/>
+                     description="2-meter water vapor mixing ratio"/>
 
                 <var name="t2m" type="real" dimensions="nCells Time" packages="sfclayer" units="K"
                      description="2-meter temperature"/>
