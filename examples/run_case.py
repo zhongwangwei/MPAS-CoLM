@@ -264,7 +264,7 @@ def land_config(ctx, output):
         "DEF_forcing_namelist": fstr(require(catalog / "ERA5.nml")),
         "DEF_LC_YEAR": ctx.year, "DEF_LANDONLY": ".true.", "DEF_USE_LCT": ".false.",
         "DEF_USE_PFT": ".false.", "DEF_USE_PC": ".true.", "DEF_FAST_PC": ".true.",
-        "DEF_PC_CROP_SPLIT": ".true.", "DEF_PIO_groupsize": 4,
+        "DEF_PC_CROP_SPLIT": ".true.", "DEF_PC_RAD_1D": ".true.", "DEF_PIO_groupsize": 4,
         "DEF_RSS_SCHEME": 5, "DEF_USE_SNICAR": ".true.",
         "DEF_USE_SoilInit": ".false.", "DEF_USE_SnowInit": ".false.",
         "DEF_USE_SOILPAR_UPS_FIT": ".false.", "DEF_USE_GridRiverLakeFlow": ".false.",
