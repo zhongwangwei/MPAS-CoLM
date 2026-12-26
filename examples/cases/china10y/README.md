@@ -195,7 +195,7 @@ ls -ld "$case_dir/land/china10y"/{landdata,restart/const,restart/2001-001-00000}
 grep -E 'DEF_LC_YEAR|DEF_LAI_|DEF_simulation_time%' "$case_dir/land/colm.nml"
 ```
 
-`DEF_LC_YEAR = 2001`、`DEF_USE_LCT = .true.`、`DEF_LAI_MONTHLY = .true.`、`DEF_LAI_CHANGE_YEARLY = .false.`。`DEF_use_SoilInit` 和 `DEF_use_SnowInit` 均为 `.false.`，CoLM 用自身冷启动方法生成初始土壤和积雪。`DEF_simulation_time` 使用 UTC、300 秒步长，从 2001-01-01 到 2011-01-01。更改地表资料年份需要重新制备陆面资料和冷启动。
+`DEF_LC_YEAR = 2001`、`DEF_USE_LCT = .false.`、`DEF_USE_PC = .true.`、`DEF_FAST_PC = .true.`、`DEF_PC_CROP_SPLIT = .true.`、`DEF_PC_RAD_1D = .true.`、`DEF_RSS_SCHEME = 5`、`DEF_USE_SNICAR = .true.`、`DEF_Aerosol_Readin = .true.`、`DEF_Aerosol_Clim = .true.`、`DEF_LAI_MONTHLY = .true.`、`DEF_LAI_CHANGE_YEARLY = .false.`。若 `COLM_RUNTIME/soilstate.nc` 存在，工作流自动开启 `DEF_USE_SoilInit = .true.` 和 `DEF_USE_SnowInit = .true.`（否则退回 CoLM 冷启动）。`DEF_simulation_time` 使用 UTC、300 秒步长，从 2001-01-01 到 2011-01-01。更改地表资料年份需要重新制备陆面资料和冷启动。
 
 如果第一次地表制作失败，先检查 `land/mksrfdata.log` 中的输入路径，确认 MPI 已退出，再把失败的 `land/` 目录改名保存。修正输入后依次执行 `land-surface` 和 `land-init`。
 
@@ -216,7 +216,7 @@ nohup bash "$example/run.sh" run --scheme noah > "$case_dir/noah.log" 2>&1 </dev
 nohup bash "$example/run.sh" run --scheme colm > "$case_dir/colm.log" 2>&1 </dev/null &
 ```
 
-积分步长为 300 秒，侧边界每六小时更新，海表每日更新。大气诊断每六小时写一次，`diagnostics` 和 `output`（`history.*`）流均显式将 `reference_time` 固定为整场试验的初始起报时间，即使设置自定义 `--checkpoint-days` 续跑也不会漂移输出日期。默认每 30 天写一对 MPAS/CoLM 检查点。两组分别保存在 `run/noah/`、`run/colm/`，CoLM 状态写入本算例 `land/china10y/restart/`。MPAS 的降水 bucket 关闭，以便对累计量做时间差。 `comparison-monthly.csv` 按区域内部陆地进行面积加权，比较月均 2 米气温、湿度、地表肤温和通量，以及月降水和径流增量。
+积分步长为 300 秒，侧边界每六小时更新，海表每日更新。大气侧默认启用 `config_ysu_topo_wind = 2`（Jiménez & Dudhia 2012 纯次网格方差拖曳），可通过 `--ysu-topo-wind {0,1,2}` 覆盖；CO₂ 默认为 `'fixed'`（Registry 默认 `0.000379` mol/mol），可用 `--co2-scenario`（如 `historical`）或 `--colm-co2` 调整。大气诊断每六小时写一次（默认包含步长级 `t2m_min` 与 `t2m_max`），`diagnostics` 和 `output`（`history.*`）流均显式将 `reference_time` 固定为整场试验的初始起报时间，即使设置自定义 `--checkpoint-days` 续跑也不会漂移输出日期。默认每 30 天写一对 MPAS/CoLM 检查点。两组分别保存在 `run/noah/`、`run/colm/`，CoLM 状态写入本算例 `land/china10y/restart/`。MPAS 的降水 bucket 关闭，以便对累计量做时间差。 `comparison-monthly.csv` 按区域内部陆地进行面积加权，比较月均 2 米气温、湿度、地表肤温和通量，以及月降水和径流增量。
 
 工作流会在操作运行目录前先取得 `$case_dir/<scheme>.active` 独占锁：
 - **首次运行失败重试**：如果首次 `run` 在写出任何 `diag.*.nc`、`history.*.nc` 或 `restart.*.nc` 之前退出（例如 `MPAS_ATM_EXE` 路径写错），修正后直接重跑 `run.sh run` 即可安全清理空/残余运行目录并重试。

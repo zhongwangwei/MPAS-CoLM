@@ -328,6 +328,9 @@ def experiment_context(parser, args):
                 pass
     if json.loads(path.read_text()) != profile:
         parser.error(f"Settings differ from {path}; select another MPAS_CASES directory")
+    ctx.ysu_topo_wind = args.ysu_topo_wind
+    ctx.co2_scenario = args.co2_scenario
+    ctx.colm_co2 = args.colm_co2
     return ctx
 
 
@@ -340,7 +343,15 @@ def main():
     parser.add_argument("--scheme", choices=("noah", "colm", "both"), default="both")
     parser.add_argument("--restart-at", type=datetime.fromisoformat, help="verified UTC checkpoint for resume")
     parser.add_argument("--checkpoint-days", type=int, help="override the 30-day checkpoint interval")
+    parser.add_argument("--ysu-topo-wind", type=int, choices=(0, 1, 2), default=2,
+                        help="YSU subgrid orographic wind drag option (0=off, 1=Jimenez-Dudhia 2012 full, 2=subgrid variance drag-only; default: 2)")
+    parser.add_argument("--co2-scenario", choices=mpas.CO2_SCENARIOS, default="fixed",
+                        help="shared atmosphere/land CO2 scenario (default: fixed)")
+    parser.add_argument("--colm-co2", type=float, default=None,
+                        help="fixed CO2 mole fraction for RRTMG and CoLM when --co2-scenario fixed (Registry default: 0.000379)")
     args = parser.parse_args()
+    if args.colm_co2 is not None and not (0.0 < args.colm_co2 < 1.0):
+        parser.error("--colm-co2 must be a mole fraction in (0, 1)")
     if args.month and args.action not in ("download", "atmos-input", "prepare"):
         parser.error("Only download, atmos-input and prepare take a month")
     ctx = experiment_context(parser, args)

@@ -512,9 +512,12 @@ PY
     DEF_domain%edgee = 145.375
     DEF_LC_YEAR = 2001
     DEF_LANDONLY = .true.
-    DEF_USE_LCT = .true.
+    DEF_USE_LCT = .false.
     DEF_USE_PFT = .false.
-    DEF_USE_PC = .false.
+    DEF_USE_PC = .true.
+    DEF_FAST_PC = .true.
+    DEF_PC_CROP_SPLIT = .true.
+    DEF_PC_RAD_1D = .true.
     DEF_PIO_groupsize = 4    ! FLAT_SPMD 下保留以兼容 namelist，运行时忽略
 
     DEF_simulation_time%greenwich = .true.
@@ -532,17 +535,23 @@ PY
     DEF_simulation_time%spinup_sec = 0
     DEF_simulation_time%timestep = 300.
 
-    DEF_USE_SoilInit = .false.
-    DEF_USE_SnowInit = .false.
+    DEF_RSS_SCHEME = 5
+    DEF_USE_SNICAR = .true.
+    DEF_Aerosol_Readin = .true.
+    DEF_Aerosol_Clim = .true.
+    DEF_USE_SoilInit = .true.    ! run_case.py 在检测到 soilstate.nc 时自动开启
+    DEF_USE_SnowInit = .true.
     DEF_USE_SOILPAR_UPS_FIT = .false.
     DEF_USE_GridRiverLakeFlow = .false.
-    DEF_Aerosol_Readin = .false.
 /
 ```
 
-这里采用 CoLM 自身的冷启动土壤和雪状态，MPAS Noah-MP 的初始土壤状态来自大气预处理。若比较长时陆面反馈，应记录初始化差异并单独检查初期过渡段。耦合版要求 BGC、灌溉、动态土地利用变化、物质输运、强迫降尺度、外部臭氧或气溶胶、卫星发射率、虚拟 WMO 斑块和离线基流优化处于关闭状态；`GridRiverLakeFlow` 河道路由已接入（默认 `DEF_USE_GridRiverLakeFlow = .true.`，上面不含河网的基准示例算例脚本显式设为 `.false.`）。从已验证的 LCT 配置起步时，保持其余可选功能的默认关闭设置。[在线初始化检查](../colm/mpas_colm_land.F90)
+`examples/run_case.py` 当前默认采用 FastPC（`DEF_USE_PC`/`DEF_FAST_PC`/`DEF_PC_CROP_SPLIT`/`DEF_PC_RAD_1D = .true.`）、`DEF_RSS_SCHEME = 5`、`DEF_USE_SNICAR = .true.` 以及气溶胶沉降气候态（`DEF_Aerosol_Readin = .true.`、`DEF_Aerosol_Clim = .true.`），并在检测到 `COLM_RUNTIME/soilstate.nc` 时自动开启 `DEF_USE_SoilInit`/`DEF_USE_SnowInit`（否则退回 CoLM 冷启动）。MPAS Noah-MP 的初始土壤状态来自大气预处理；若比较长时陆面反馈，应记录初始化差异并单独检查初期过渡段。耦合版要求 BGC、灌溉、动态土地利用变化、物质输运、强迫降尺度、卫星发射率、虚拟 WMO 斑块和离线基流优化处于关闭状态；`GridRiverLakeFlow` 河道路由已接入（默认 `DEF_USE_GridRiverLakeFlow = .true.`，上面不含河网的基准示例算例脚本显式设为 `.false.`）。[在线初始化检查](../colm/mpas_colm_land.F90)
 
 在线耦合与水热过程细节：
+- `colm/mpas_colm_map.F90` 使用分布式 rendezvous 目录与持久非阻塞点对点 MPI 交换取代全域 `MPI_Allreduce`，消除 `O(N_global)` 通信数组。
+- 冬季稳定边界层与冻土热力学修复：移除雪-土界面导热系数硬下限、按液/冰比例 `f_ice` 平滑土壤导热率、解除过冷水曲线 `theta_r` 下限锁死并在 `SoilInit` 中按平衡过冷水分配冻结层液/冰水，同时采用 Beljaars & Holtslag (1991) 稳定面层函数与 `zeta_max = 5`；PC 模式下启用 `DEF_PC_RAD_1D = .true.` 使用 1D 双流短波近似以修复反照率偏低。
+- 耦合层回写 CoLM 土壤温湿（`tslb`/`smois`/`sh2o`）与累计积雪/融雪（`acsnow`/`acsnom`）诊断。
 - `mpas_colm_land.F90` 在初始化时自动设置 `HEIGHT_mode = 'absolute'`，与 MPAS 底层实际高度一致。
 - 默认 `vanGenuchten_Mualem_SOIL_MODEL` 会自动启用 `DEF_USE_VariablySaturatedFlow` 并走 `WATER_VSF` 水文分支；`WATER_2014` 与 `WATER_VSF` 在 `CoLMMAIN.F90` 中均传入 `defer_surface_ice_overflow = (patchtype == 0)`，并已修正静态湿地径流。
 - 当开启 `DEF_URBAN_RUN = .true.` 时，城市斑块的 2 米湿度 `qref`（相对湿度）会在斑块面积聚合前统一换算为比湿，再回传 MPAS 转为 `q2` 混合比（含饱和分母保护）。
@@ -550,7 +559,7 @@ PY
 - **单元河湖汇流（`GridRiverLakeFlow`）**：编译期已启用 `#define GridRiverLakeFlow`，运行期默认 `DEF_USE_GridRiverLakeFlow = .true.`（与上游 CoLM 一致；若不开启河道路由，需在 `colm.nml` 中显式设 `DEF_USE_GridRiverLakeFlow = .false.`）。开启在线河湖汇流时配置：
   - 必需项：`DEF_USE_GridRiverLakeFlow = .true.`、`DEF_UnitCatchment_file = '/path/to/unitcatchment.nc'`；区域裁剪算例可设 `DEF_UnitCatchment_regional = .true.`。
   - 可选项：`DEF_GridRiverLake_FloodFeedback`（洪水淹没双向反馈至陆面蒸发与下渗，开启时会自动将 `DEF_Runoff_SCHEME` 设为 `0`）、`DEF_Reservoir_Method` 与 `DEF_ReservoirPara_file`（水库调度）、`DEF_USE_LEVEE`（堤防）、`DEF_USE_BIFURCATION`（分汊）、`DEF_GRIDBASED_ROUTING_MAX_DT`（最大汇流步长，默认 3600 s）。
-  - 输出与重启：由 `DEF_HIST_FREQ`（`TIMESTEP`/`HOURLY`/`DAILY`/`MONTHLY`/`YEARLY`/`none`）和 `DEF_HIST_groupby`（`DAY`/`MONTH`/`YEAR`）控制向 `DEF_dir_history` 写出 `<DEF_CASE_NAME>_hist_unitcat_<cdate>.nc`；需先用含相同河网开关的 `colm.nml` 运行 `mkinidata.x` 生成初始 `<DEF_CASE_NAME>_restart_gridriver_<date>_lc<year>.nc`，在线运行写 MPAS/CoLM 检查点时也会同步写出并校验该河网重启文件。
+  - 输出与重启：由 `DEF_HIST_FREQ`（`TIMESTEP`/`HOURLY`/`DAILY`/`MONTHLY`/`YEARLY`/`none`）和 `DEF_HIST_groupby`（`DAY`/`MONTH`/`YEAR`）控制向 `DEF_dir_history` 写出 `<DEF_CASE_NAME>_hist_unitcat_<cdate>.nc`；需先用含相同河网开关的 `colm.nml` 运行 `mkinidata.x` 生成初始 `<DEF_CASE_NAME>_restart_gridriver_<date>_lc<year>.nc`，在线运行写 MPAS/CoLM 检查点时也会同步写出并校验该河网重启文件，并通过 `MOD_HistAccRestart.F90` 写出/恢复 `.river` 伴随文件以保证日内重启后河湖历史累积量连续。
   - 算例脚本开关：`examples/run_case.py` 支持 `--unitcatchment PATH`、`--unitcatchment-regional` / `--no-unitcatchment-regional`、`--flood-feedback`、`--river-hist-freq`（默认 `DAILY`）与 `--river-hist-groupby`（默认 `MONTH`），并在 `resume` 时自动软链接 `riverlake/`。`FLAT_SPMD` 下脚本与耦合层均支持 `MPAS_RANKS >= 1` / `COLM_RANKS >= 1` 的单核或多核运行。
 
 在 CoLM 算例目录先准备可写的 `DEF_dir_output`，再运行：
@@ -596,12 +605,18 @@ cp -L "$MPAS_SRC"/*TBL "$MPAS_SRC"/*DATA* /absolute/path/to/run/
     config_physics_suite = 'mesoscale_reference'
     config_pbl_interval = 'none'
     config_sst_update = .true.
+    config_ysu_topo_wind = 2
+    config_co2_scenario = 'fixed'
+    config_colm_co2 = 0.000379
     config_lsm_scheme = 'sf_colm'
     config_colm_namelist = '/absolute/path/to/colm.nml'
 /
 ```
 
-CoLM 要求 MPAS 使用 Gregorian 历法和整秒时钟，近地层方案启用，PBL 时间步与动力时间步相同，且要求 `config_dt` 与 CoLM `DEF_simulation_time%timestep` 一致。保留 `config_pbl_interval='none'` 可让 PBL 沿用动力时间步。`rrtmg_sw` 下 CoLM 优先采用 MPAS 计算的直射/散射辐射 `swddir`/`swddif`（其余短波方案回退经验分配），并以面积加权均方根聚合 `ustar` 保持动量通量一致。若设置 `config_colm_co2`（默认 `0.000420`），单位是 mol/mol；注意 MPAS RRTMG 辐射上游固定为 `379 ppm`，原生 Noah-MP 为 `395 ppm`，做 2001–2010 年或配对试验时可在 `namelist.atmosphere` 中显式设为 `0.000379` 或 `0.000395`。Noah-MP 组将 `config_lsm_scheme` 改为 `'sf_noahmp'`，可以省去 `config_colm_namelist`。
+CoLM 要求 MPAS 使用 Gregorian 历法和整秒时钟，近地层方案启用，PBL 时间步与动力时间步相同，且要求 `config_dt` 与 CoLM `DEF_simulation_time%timestep` 一致。保留 `config_pbl_interval='none'` 可让 PBL 沿用动力时间步。`rrtmg_sw` 下 CoLM 优先采用 MPAS 计算的直射/散射辐射 `swddir`/`swddif`（其余短波方案回退经验分配），并以面积加权均方根聚合 `ustar` 保持动量通量一致。
+- **共享 CO₂ 配置**：`Registry.xml` 中 `config_colm_co2` 默认已对齐 RRTMG 的 `0.000379` mol/mol（`379 ppmv`）；新增 `config_co2_scenario`（默认 `'fixed'`，可选 `'historical'`、`'ssp126'`、`'ssp245'`、`'ssp370'`、`'ssp585'`，由 `mpas_atmphys_co2.F` 按月线性插值后同步驱动 RRTMG SW/LW 辐射与 CoLM）。`examples/run_case.py` 和 `china10y/workflow.py` 分别提供 `--co2-scenario` 与 `--colm-co2` 参数。
+- **YSU 次网格地形拖曳**：`config_ysu_topo_wind`（`Registry.xml` 默认 `0`；`examples/run_case.py` 与 `china10y/workflow.py` 默认设为 `2` 并可通过 `--ysu-topo-wind` 覆盖）支持 `0`（关闭）、`1`（Jiménez & Dudhia 2012 含拉普拉斯山顶加速完整版）与 `2`（仅基于 `var2d` 的次网格地形方差拖曳 `ctopo = max(1, ln(var2d))`、`ctopo2 = 1`，区别于 WRF 的 `topo_wind = 2`，在 120 km 冬夏试验中可同时压低 10 m 偏高风速和夜间 `Tmin` 且不伤白天 `Tmax`）。
+- **步长级极值温度诊断**：`examples/run_case.py` 会自动向 `stream_list.atmosphere.diagnostics` 加入 `t2m_min` 与 `t2m_max`（逐积分步追踪，避免 6 小时采样低估日较差）。Noah-MP 组将 `config_lsm_scheme` 改为 `'sf_noahmp'`，可以省去 `config_colm_namelist`。
 
 在 `streams.atmosphere` 里编辑已有流：
 

@@ -21,6 +21,8 @@ LBC = "lbc.$Y-$M-$D_$h.$m.$s.nc"
 RESTART = "restart.$Y-$M-$D_$h.$m.$s.nc"
 SCHEMES = {"noah": "sf_noahmp", "colm": "sf_colm"}
 FIELDS = ("t2m", "q2", "hfx", "lh", "skintemp", "rainc", "rainnc", "sfcrunoff", "udrunoff")
+DIAG_EXTRA_FIELDS = ("t2m_min", "t2m_max")
+CO2_SCENARIOS = ("fixed", "historical", "ssp126", "ssp245", "ssp370", "ssp585")
 SOURCE = Path(__file__).resolve().parent.parent
 
 
@@ -391,8 +393,13 @@ def integrate(ctx, resume=False, *, variants=tuple(SCHEMES), in_place=False):
             "physics": {"config_physics_suite": "'mesoscale_reference'", "config_pbl_interval": "'none'",
                         "config_lsm_scheme": fstr(lsm), "config_sst_update": logical(bool(ctx.region)),
                         "config_radtsw_interval": fstr(ctx.radiation_interval),
-                        "config_radtlw_interval": fstr(ctx.radiation_interval)},
+                        "config_radtlw_interval": fstr(ctx.radiation_interval),
+                        "config_ysu_topo_wind": int(getattr(ctx, "ysu_topo_wind", 2)),
+                        "config_co2_scenario": fstr(getattr(ctx, "co2_scenario", "fixed"))},
         }
+        colm_co2 = getattr(ctx, "colm_co2", None)
+        if colm_co2 is not None:
+            options["physics"]["config_colm_co2"] = float(colm_co2)
         daily_surface = getattr(ctx, "monthly_forcing", False)
         if daily_surface:
             options["physics"]["config_bucket_update"] = "'none'"
@@ -419,7 +426,7 @@ def integrate(ctx, resume=False, *, variants=tuple(SCHEMES), in_place=False):
             shutil.copyfile(path, directory / path.name)
         field_list = directory / "stream_list.atmosphere.diagnostics"
         fields = require(field_list).read_text().split()
-        field_list.write_text("\n".join(dict.fromkeys((*fields, "indexToCellID", *FIELDS))) + "\n")
+        field_list.write_text("\n".join(dict.fromkeys((*fields, "indexToCellID", *FIELDS, *DIAG_EXTRA_FIELDS))) + "\n")
         mpi(exe, ctx.ranks, directory, "stdout.log")
         require(directory / ("diag." + ctx.stop.strftime(FILE_STAMP) + ".nc"))
 
@@ -481,15 +488,26 @@ def main():
                         help="river history frequency when --unitcatchment is set (default: DAILY)")
     parser.add_argument("--river-hist-groupby", default="MONTH",
                         help="river history grouping when --unitcatchment is set (default: MONTH)")
+    parser.add_argument("--ysu-topo-wind", type=int, choices=(0, 1, 2), default=2,
+                        help="YSU subgrid orographic wind drag option (0=off, 1=Jimenez-Dudhia 2012 full, 2=subgrid variance drag-only; default: 2)")
+    parser.add_argument("--co2-scenario", choices=CO2_SCENARIOS, default="fixed",
+                        help="shared atmosphere/land CO2 scenario (default: fixed)")
+    parser.add_argument("--colm-co2", type=float, default=None,
+                        help="fixed CO2 mole fraction for RRTMG and CoLM when --co2-scenario fixed (Registry default: 0.000379)")
     args = parser.parse_args()
     if args.flood_feedback and args.unitcatchment is None:
         parser.error("--flood-feedback requires --unitcatchment")
+    if args.colm_co2 is not None and not (0.0 < args.colm_co2 < 1.0):
+        parser.error("--colm-co2 must be a mole fraction in (0, 1)")
     ctx = case_context(parser, args.case)
     ctx.unitcatchment = args.unitcatchment
     ctx.unitcatchment_regional = args.unitcatchment_regional
     ctx.flood_feedback = args.flood_feedback
     ctx.river_hist_freq = args.river_hist_freq
     ctx.river_hist_groupby = args.river_hist_groupby
+    ctx.ysu_topo_wind = args.ysu_topo_wind
+    ctx.co2_scenario = args.co2_scenario
+    ctx.colm_co2 = args.colm_co2
     if not ctx.start < ctx.checkpoint < ctx.stop:
         parser.error("The checkpoint must lie between the case start and stop times")
     actions[args.step](ctx)
