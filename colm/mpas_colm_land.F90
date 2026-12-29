@@ -142,7 +142,10 @@ contains
       end if
 
       DEF_forcing%has_missing_value = .true.
-      HEIGHT_mode = 'absolute'
+      ! Coupled MPAS level-1 height (~25 m) is above the canopy displacement plane;
+      ! 'absolute' causes tall trees (htop 17-35 m) to pierce level 1 (zldis -> 11 m,
+      ! inflating ustar^2 5-10x and collapsing rah 8-15x).
+      HEIGHT_mode = 'relative'
       call allocate_1d_forcing()
       call allocate_1d_fluxes()
       if (allocated(forc_aerdep)) forc_aerdep = 0._r8

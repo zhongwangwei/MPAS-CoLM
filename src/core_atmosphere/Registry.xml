@@ -2389,6 +2389,11 @@
                      description="Fixed atmospheric CO2 mole fraction shared by RRTMG SW/LW radiation and CoLM when config_co2_scenario = 'fixed' (default 379 ppmv)"
                      possible_values="A positive mole fraction below one"/>
 
+                <nml_option name="config_colm_init_from_mpas" type="logical" default_value="false" in_defaults="false"
+                     units="-"
+                     description="When true on a cold start, synchronize CoLM initial snowpack and 0-2 m soil temperature/moisture from MPAS init arrays (e.g., ERA5)"
+                     possible_values="true or false"/>
+
                 <nml_option name="config_co2_scenario" type="character" default_value="fixed" in_defaults="false"
                      units="-"
                      description="Atmospheric CO2 scenario shared by RRTMG SW/LW radiation and CoLM"

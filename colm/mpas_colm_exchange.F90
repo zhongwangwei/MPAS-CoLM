@@ -3,24 +3,37 @@
 module mpas_colm_exchange
    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
    use MOD_Precision, only: r8
-   use MOD_Const_Physical, only: rgas, stefnc, vonkar
-   use MOD_Const_LC, only: URBAN
+   use MOD_Const_Physical, only: rgas, stefnc, vonkar, denh2o, denice, tfrz, hfus, grav
+   use MOD_Const_LC, only: URBAN, chil, rho, tau, z0mr
    use MOD_Namelist, only: DEF_URBAN_RUN, DEF_USE_PFT, DEF_USE_PC, DEF_SPLIT_SOILSNOW, &
                            DEF_USE_Dynamic_Lake, DEF_USE_GridRiverLakeFlow, DEF_aerosol_readin, &
-                           DEF_simulation_time
-   use MOD_Vars_Global, only: spval, maxsnl, nl_soil, dz_soi, zi_soi
-   use MOD_Const_Physical, only: denh2o
-   use MOD_Vars_TimeInvariants, only: patchclass, patchtype
+                           DEF_simulation_time, DEF_USE_SUPERCOOL_WATER, DEF_USE_Campbell_SOIL_MODEL, &
+                           DEF_USE_LAIFEEDBACK
+   use MOD_Vars_Global, only: spval, maxsnl, nl_soil, z_soi, dz_soi, zi_soi
+   use MOD_Vars_TimeInvariants, only: patchclass, patchtype, porsl, psi0, bsw, theta_r, &
+                                      alpha_vgm, L_vgm, n_vgm, sc_vgm, fc_vgm, hksati, &
+                                      soil_s_v_alb, soil_d_v_alb, soil_s_n_alb, soil_d_n_alb, &
+                                      htop, htop_p, zlnd
    use MOD_LandPFT, only: patch_pft_s, patch_pft_e
    use MOD_Vars_PFTimeInvariants, only: pftfrac
    use MOD_SPMD_Task, only: p_comm_glb, p_is_worker, CoLM_stop
    use MOD_Forcing, only: forcmask_pch
    use MOD_Qsadv, only: qsadv
+   use MOD_Hydro_SoilFunction, only: soil_vliq_from_psi, soil_psi_from_vliq, soil_hk_from_psi
+   use MOD_SnowFraction, only: snowfraction, snowfraction_pftwrap
+   use MOD_IniTimeVariable, only: snow_ini
+   use MOD_Albedo, only: albland
    use MOD_Vars_1DForcing
    use MOD_Vars_1DFluxes, only: fsena, fevpa, lfevpa, fgrnd, rsur, rsub, oroflag, qsm
-   use MOD_Vars_TimeVariables, only: coszen, alb, trad, emis, z0m, tref, qref, scv, snowdp, ustar, fsno, fq, lai, sai, thermk, &
-                                     t_grnd, tleaf, t_soisno, wliq_soisno, wice_soisno, wdsrf, zwt
-   use MOD_Vars_PFTimeVariables, only: thermk_p, tleaf_p
+   use MOD_Vars_TimeVariables, only: coszen, alb, ssun, ssha, ssoi, ssno, ssno_lyr, &
+                                     extkb, extkd, trad, emis, z0m, tref, qref, scv, snowdp, &
+                                     sag, ustar, fsno, fq, sigf, fveg, green, tlai, tsai, lai, sai, &
+                                     thermk, fwet_snow, t_grnd, tleaf, z_sno, dz_sno, &
+                                     t_soisno, wliq_soisno, wice_soisno, smp, hk, wdsrf, zwt, &
+                                     snw_rds, mss_bcpho, mss_bcphi, mss_ocpho, mss_ocphi, &
+                                     mss_dst1, mss_dst2, mss_dst3, mss_dst4
+   use MOD_Vars_PFTimeVariables, only: thermk_p, tleaf_p, tref_p, z0m_p, sigf_p, &
+                                       tlai_p, lai_p, tsai_p, sai_p, fwet_snow_p
    use MOD_TimeManager, only: adj2end
    use MOD_MT_Vars, only: mt_reset_rnof_step
 #ifdef GridRiverLakeFlow
@@ -32,7 +45,7 @@ module mpas_colm_exchange
                             colm_n_ucell, colm_patch_ucell
    implicit none
    private
-   public :: colm_initial_surface, colm_step, colm_soil_profile
+   public :: colm_initial_surface, colm_sync_mpas_init, colm_step, colm_soil_profile
 
    interface
       subroutine CoLMDRIVER(idate, deltim, dolai, doalb, dosst, oro, istep_in)
@@ -249,6 +262,315 @@ contains
       end do
       deallocate(land_flag, u_land, init_u, init_mpas)
    end subroutine colm_initial_surface
+
+   ! Synchronize CoLM cold-start snowpack and upper 0-2 m soil state from MPAS init arrays
+   ! (e.g., ERA5), keeping deep soil layers below sum(dzs) from soilstate.nc untouched.
+   ! Soil moisture is transferred directly as volumetric water content bounded by [0, porsl]
+   ! because CoLM VGM theta(-10 kPa) and porsl already align with ERA5/HTESSEL across China.
+   subroutine colm_sync_mpas_init(ids, land, tsk_in, snow_in, snowh_in, dzs_in, tslb_in, smois_in)
+      integer, intent(in) :: ids(:)
+      logical, intent(in) :: land(:)
+      real(r8), intent(in) :: tsk_in(:), snow_in(:), snowh_in(:)
+      real(r8), intent(in) :: dzs_in(:,:), tslb_in(:,:), smois_in(:,:)
+
+      integer, parameter :: nprms = 5
+      integer :: nsoil, i, k, j, u, patch, lc, ps, pe, p, snl, lb, n_soil_sync, n_snow_sync
+      real(r8) :: z_max, dz_v, z_top, val, wet_raw, wet_j, psi, vliq, vl_r, prms(nprms)
+      real(r8) :: snow_v, snowh_v, scv_new, snowdp_new, rhosno, wt, fsno_c, z0m_eff
+      real(r8) :: coszen_eff, ssw, pg_snow, snofrz(maxsnl+1:0)
+      real(r8) :: z_sno_l(maxsnl+1:0), dz_sno_l(maxsnl+1:0)
+      real(r8) :: t_loc(maxsnl+1:1), dz_loc(maxsnl+1:1)
+      real(r8) :: z_mid(size(dzs_in,1)), tslb_v(size(dzs_in,1)), smois_v(size(dzs_in,1))
+      real(r8), allocatable :: mpas_in(:,:), u_in(:,:)
+      logical :: valid_vgm, valid_pft_z0
+
+      nsoil = size(dzs_in, 1)
+      if (nsoil <= 0) return
+      if (size(land) /= size(ids) .or. &
+          size(tsk_in) /= size(ids) .or. &
+          size(snow_in) /= size(ids) .or. size(snowh_in) /= size(ids) .or. &
+          size(dzs_in, 2) /= size(ids) .or. size(tslb_in, 1) /= nsoil .or. &
+          size(tslb_in, 2) /= size(ids) .or. size(smois_in, 1) /= nsoil .or. &
+          size(smois_in, 2) /= size(ids) .or. any(ids <= 0)) then
+         call CoLM_stop('MPAS-CoLM: invalid colm_sync_mpas_init arguments')
+      end if
+      call colm_map_check_ids(ids)
+
+      allocate(mpas_in(3*nsoil + 4, size(ids)), u_in(3*nsoil + 4, colm_n_ucell))
+      mpas_in = 0._r8
+      do i = 1, size(ids)
+         if (.not. land(i)) cycle
+         mpas_in(1, i) = tsk_in(i)
+         mpas_in(2, i) = snow_in(i)
+         mpas_in(3, i) = snowh_in(i)
+         mpas_in(4:3+nsoil, i) = dzs_in(:, i)
+         mpas_in(4+nsoil:3+2*nsoil, i) = tslb_in(:, i)
+         mpas_in(4+2*nsoil:3+3*nsoil, i) = smois_in(:, i)
+         mpas_in(4+3*nsoil, i) = 1._r8
+      end do
+      call colm_map_forward(3*nsoil + 4, mpas_in, u_in)
+
+      n_soil_sync = 0
+      n_snow_sync = 0
+      pg_snow = 0._r8
+      snofrz(:) = 0._r8
+
+      if (p_is_worker .and. allocated(t_soisno) .and. allocated(wliq_soisno) .and. &
+          allocated(wice_soisno) .and. allocated(z_sno) .and. allocated(dz_sno)) then
+         do patch = 1, size(colm_patch_cell)
+            if (.not. forcmask_pch(patch)) cycle
+            if (patchtype(patch) > 3) cycle ! skip lake and ocean
+            u = colm_patch_ucell(patch)
+            if (u <= 0) cycle
+            if (u_in(4+3*nsoil, u) == 0._r8) cycle
+
+            lc = patchclass(patch)
+            z_top = 0._r8
+            do k = 1, nsoil
+               dz_v = u_in(3+k, u)
+               if (.not. ieee_is_finite(dz_v) .or. dz_v <= 0._r8) exit
+               z_mid(k) = z_top + 0.5_r8 * dz_v
+               z_top = z_top + dz_v
+               tslb_v(k) = u_in(3+nsoil+k, u)
+               smois_v(k) = u_in(3+2*nsoil+k, u)
+            end do
+            z_max = z_top
+            if (k <= nsoil .or. z_max <= 0._r8) cycle
+
+            ! (1) Sync upper soil temperature (patchtype <= 3) and moisture (patchtype <= 1)
+            !     down to z_max (2 m); preserve deeper layers from soilstate.nc.
+            if (all(ieee_is_finite(tslb_v)) .and. all(tslb_v > 150._r8) .and. all(tslb_v < 350._r8)) then
+               do j = 1, nl_soil
+                  if (z_soi(j) > z_max) cycle
+                  if (z_soi(j) <= z_mid(1)) then
+                     val = tslb_v(1)
+                  else if (z_soi(j) >= z_mid(nsoil)) then
+                     val = tslb_v(nsoil)
+                  else
+                     val = tslb_v(1)
+                     do k = 1, nsoil - 1
+                        if (z_soi(j) >= z_mid(k) .and. z_soi(j) <= z_mid(k+1)) then
+                           val = tslb_v(k) + (tslb_v(k+1) - tslb_v(k)) * &
+                                 (z_soi(j) - z_mid(k)) / (z_mid(k+1) - z_mid(k))
+                           exit
+                        end if
+                     end do
+                  end if
+                  t_soisno(j, patch) = val
+
+                  if (patchtype(patch) <= 1 .and. all(ieee_is_finite(smois_v)) .and. all(smois_v >= 0._r8)) then
+                     if (z_soi(j) <= z_mid(1)) then
+                        wet_raw = smois_v(1)
+                     else if (z_soi(j) >= z_mid(nsoil)) then
+                        wet_raw = smois_v(nsoil)
+                     else
+                        wet_raw = smois_v(1)
+                        do k = 1, nsoil - 1
+                           if (z_soi(j) >= z_mid(k) .and. z_soi(j) <= z_mid(k+1)) then
+                              wet_raw = smois_v(k) + (smois_v(k+1) - smois_v(k)) * &
+                                        (z_soi(j) - z_mid(k)) / (z_mid(k+1) - z_mid(k))
+                              exit
+                           end if
+                        end do
+                     end if
+
+                     prms = 0._r8
+                     valid_vgm = .true.
+                     if (DEF_USE_Campbell_SOIL_MODEL) then
+                        prms(1) = bsw(j, patch)
+                        if (prms(1) <= 0._r8) valid_vgm = .false.
+                     else
+                        prms(1) = alpha_vgm(j, patch)
+                        prms(2) = n_vgm(j, patch)
+                        prms(3) = L_vgm(j, patch)
+                        prms(4) = sc_vgm(j, patch)
+                        prms(5) = fc_vgm(j, patch)
+                        if (prms(1) <= 0._r8 .or. prms(2) <= 1._r8 .or. &
+                            prms(4) <= 0._r8 .or. prms(5) <= 0._r8) valid_vgm = .false.
+                     end if
+
+                     wet_j = min(max(wet_raw, 0._r8), max(porsl(j, patch), 0._r8))
+
+                     if (t_soisno(j, patch) >= tfrz) then
+                        wliq_soisno(j, patch) = wet_j * dz_soi(j) * denh2o
+                        wice_soisno(j, patch) = 0._r8
+                     else
+                        if (DEF_USE_SUPERCOOL_WATER .and. porsl(j, patch) > 0._r8 .and. valid_vgm) then
+                           ! Option A: vl_r = 0 for frozen supercooled soil water curve
+                           psi = hfus * (t_soisno(j, patch) - tfrz) / (grav * t_soisno(j, patch)) * 1000._r8
+                           if (DEF_USE_Campbell_SOIL_MODEL) then
+                              vliq = soil_vliq_from_psi(psi, porsl(j, patch), 0._r8, psi0(j, patch), nprms, prms)
+                           else
+                              vliq = soil_vliq_from_psi(psi, porsl(j, patch), 0._r8, -10.0_r8, nprms, prms)
+                           end if
+                           vliq = min(max(vliq, 0._r8), wet_j)
+                           wliq_soisno(j, patch) = vliq * dz_soi(j) * denh2o
+                           wice_soisno(j, patch) = (wet_j - vliq) * dz_soi(j) * denice
+                        else
+                           wliq_soisno(j, patch) = 0._r8
+                           wice_soisno(j, patch) = wet_j * dz_soi(j) * denice
+                        end if
+                     end if
+
+                     ! Recompute soil matrix potential and hydraulic conductivity
+                     if (t_soisno(j, patch) < tfrz .or. porsl(j, patch) <= 0._r8 .or. .not. valid_vgm) then
+                        smp(j, patch) = 1.e3_r8 * hfus / grav * (t_soisno(j, patch) - tfrz) / t_soisno(j, patch)
+                        hk(j, patch) = 0._r8
+                     else
+                        vliq = wliq_soisno(j, patch) / (dz_soi(j) * 1000._r8)
+                        vl_r = max(theta_r(j, patch), 0._r8)
+                        smp(j, patch) = soil_psi_from_vliq(vliq, porsl(j, patch), vl_r, psi0(j, patch), nprms, prms)
+                        hk(j, patch) = soil_hk_from_psi(smp(j, patch), psi0(j, patch), hksati(j, patch), nprms, prms)
+                     end if
+                  else if (patchtype(patch) == 2 .or. patchtype(patch) == 3) then
+                     if (t_soisno(j, patch) < tfrz) then
+                        smp(j, patch) = 1.e3_r8 * hfus / grav * (t_soisno(j, patch) - tfrz) / t_soisno(j, patch)
+                        hk(j, patch) = 0._r8
+                     end if
+                  end if
+               end do
+               n_soil_sync = n_soil_sync + 1
+            end if
+
+            ! (2) Sync snowpack on non-water, non-urban patches (cap SWE at 2000 mm like Noah-MP).
+            if (DEF_URBAN_RUN .and. lc == URBAN) cycle
+            snow_v = u_in(2, u)
+            snowh_v = u_in(3, u)
+            if (.not. ieee_is_finite(snow_v)) cycle
+            scv_new = min(max(snow_v, 0._r8), 2000._r8)
+            if (scv_new > 0._r8) then
+               if (ieee_is_finite(snowh_v) .and. snowh_v > 0._r8) then
+                  rhosno = min(max(scv_new / snowh_v, 100._r8), 400._r8)
+               else
+                  rhosno = 250._r8
+               end if
+               snowdp_new = scv_new / rhosno
+            else
+               scv_new = 0._r8
+               snowdp_new = 0._r8
+               rhosno = 250._r8
+            end if
+
+            scv(patch) = scv_new
+            snowdp(patch) = snowdp_new
+            sag(patch) = 0._r8
+            fwet_snow(patch) = 0._r8
+
+            call snow_ini(patchtype(patch), maxsnl, snowdp_new, snl, z_sno_l, dz_sno_l)
+            z_sno(:, patch) = z_sno_l(:)
+            dz_sno(:, patch) = dz_sno_l(:)
+
+            t_soisno(maxsnl+1:0, patch) = -999._r8
+            wliq_soisno(maxsnl+1:0, patch) = 0._r8
+            wice_soisno(maxsnl+1:0, patch) = 0._r8
+            if (snl < 0) then
+               do j = snl + 1, 0
+                  t_soisno(j, patch) = min(tfrz - 1._r8, t_soisno(1, patch))
+                  wliq_soisno(j, patch) = 0._r8
+                  wice_soisno(j, patch) = dz_sno(j, patch) * rhosno
+               end do
+            end if
+
+            ! Reset SNICAR snow grain and aerosol state for freshly synced snowpack.
+            snw_rds(:, patch) = 54.526_r8
+            mss_bcpho(:, patch) = 0._r8
+            mss_bcphi(:, patch) = 0._r8
+            mss_ocpho(:, patch) = 0._r8
+            mss_ocphi(:, patch) = 0._r8
+            mss_dst1(:, patch) = 0._r8
+            mss_dst2(:, patch) = 0._r8
+            mss_dst3(:, patch) = 0._r8
+            mss_dst4(:, patch) = 0._r8
+
+            z0m_eff = z0m(patch)
+            if (.not. ieee_is_finite(z0m_eff) .or. z0m_eff == spval .or. z0m_eff <= 0._r8) &
+               z0m_eff = max(htop(patch) * z0mr(lc), zlnd)
+            call snowfraction(tlai(patch), tsai(patch), z0m_eff, zlnd, scv_new, snowdp_new, &
+                              wt, sigf(patch), fsno(patch))
+            lai(patch) = tlai(patch)
+            sai(patch) = tsai(patch) * sigf(patch)
+
+            if (patchtype(patch) == 0 .and. (DEF_USE_PFT .or. DEF_USE_PC)) then
+               ps = patch_pft_s(patch)
+               pe = patch_pft_e(patch)
+               if (ps > 0 .and. pe >= ps) then
+                  fwet_snow_p(ps:pe) = 0._r8
+                  valid_pft_z0 = .true.
+                  do p = ps, pe
+                     if (.not. ieee_is_finite(z0m_p(p)) .or. z0m_p(p) == spval .or. z0m_p(p) <= 0._r8) then
+                        if (htop_p(p) * z0mr(lc) > 0._r8) then
+                           z0m_p(p) = htop_p(p) * z0mr(lc)
+                        else
+                           valid_pft_z0 = .false.
+                        end if
+                     end if
+                  end do
+                  if (valid_pft_z0) then
+                     call snowfraction_pftwrap(patch, zlnd, scv_new, snowdp_new, wt, sigf(patch), fsno(patch))
+                  end if
+                  if (DEF_USE_LAIFEEDBACK) then
+                     lai(patch) = sum(lai_p(ps:pe) * pftfrac(ps:pe))
+                  else
+                     lai_p(ps:pe) = tlai_p(ps:pe)
+                     lai(patch) = tlai(patch)
+                  end if
+                  sai_p(ps:pe) = tsai_p(ps:pe) * sigf_p(ps:pe)
+                  sai(patch) = sum(sai_p(ps:pe) * pftfrac(ps:pe))
+               end if
+            end if
+
+            lb = snl + 1
+            fsno_c = min(1._r8, max(0._r8, fsno(patch)))
+            if (snl < 0 .and. fsno_c > 0._r8) then
+               if (DEF_SPLIT_SOILSNOW) then
+                  t_grnd(patch) = (1._r8 - fsno_c) * t_soisno(1, patch) + fsno_c * t_soisno(lb, patch)
+               else
+                  t_grnd(patch) = t_soisno(lb, patch)
+               end if
+            else
+               t_grnd(patch) = t_soisno(1, patch)
+            end if
+            trad(patch) = t_grnd(patch)
+            tref(patch) = t_grnd(patch)
+            tleaf(patch) = t_soisno(1, patch)
+            if (patchtype(patch) == 0 .and. (DEF_USE_PFT .or. DEF_USE_PC)) then
+               ps = patch_pft_s(patch)
+               pe = patch_pft_e(patch)
+               if (ps > 0 .and. pe >= ps) then
+                  tleaf_p(ps:pe) = t_soisno(1, patch)
+                  tref_p(ps:pe) = t_grnd(patch)
+               end if
+            end if
+
+            if (ieee_is_finite(coszen(patch)) .and. coszen(patch) /= spval) then
+               coszen_eff = max(0.001_r8, coszen(patch))
+            else
+               coszen_eff = 0.001_r8
+            end if
+            ssw = min(1._r8, max(0._r8, 1.e-3_r8 * wliq_soisno(1, patch) / dz_soi(1)))
+            t_loc(maxsnl+1:0) = t_soisno(maxsnl+1:0, patch)
+            t_loc(1) = t_soisno(1, patch)
+            dz_loc(maxsnl+1:0) = dz_sno(maxsnl+1:0, patch)
+            dz_loc(1) = dz_soi(1)
+
+            call albland(patch, patchtype(patch), 1800._r8, &
+               soil_s_v_alb(patch), soil_d_v_alb(patch), soil_s_n_alb(patch), soil_d_n_alb(patch), &
+               chil(lc), rho(:,:,lc), tau(:,:,lc), fveg(patch), green(patch), &
+               lai(patch), sai(patch), fwet_snow(patch), coszen_eff, &
+               wt, fsno(patch), scv(patch), scv(patch), sag(patch), ssw, pg_snow, &
+               273.15_r8, t_grnd(patch), t_loc, dz_loc, &
+               snl, wliq_soisno(maxsnl+1:0, patch), wice_soisno(maxsnl+1:0, patch), &
+               snw_rds(:, patch), snofrz, &
+               mss_bcpho(:, patch), mss_bcphi(:, patch), mss_ocpho(:, patch), mss_ocphi(:, patch), &
+               mss_dst1(:, patch), mss_dst2(:, patch), mss_dst3(:, patch), mss_dst4(:, patch), &
+               alb(:,:,patch), ssun(:,:,patch), ssha(:,:,patch), ssoi(:,:,patch), &
+               ssno(:,:,patch), ssno_lyr(:,:,:,patch), thermk(patch), extkb(patch), extkd(patch))
+            n_snow_sync = n_snow_sync + 1
+         end do
+      end if
+
+      deallocate(mpas_in, u_in)
+   end subroutine colm_sync_mpas_init
 
    ! Atmospheric fields in MPAS cell order, surface fluxes in SI (snow and runoff in mm).
    subroutine colm_step(start_date, end_date, dt, ids, land, forcing, surface)

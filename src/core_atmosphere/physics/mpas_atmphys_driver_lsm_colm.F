@@ -9,7 +9,7 @@ module mpas_atmphys_driver_lsm_colm
    use mpas_atmphys_utilities, only: physics_error_fatal, physics_message
    use mpas_atmphys_vars, only: dt_dyn, dt_pbl, xice_threshold
    use mpas_colm_land, only: colm_land_init
-   use mpas_colm_exchange, only: colm_initial_surface, colm_step, colm_soil_profile
+   use mpas_colm_exchange, only: colm_initial_surface, colm_sync_mpas_init, colm_step, colm_soil_profile
    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
    implicit none
    private
@@ -38,7 +38,7 @@ contains
       type(MPAS_TimeInterval_type) :: step
       character(len=StrKIND), pointer :: namelist_path, calendar, surface_layer
       integer, pointer :: nblocks, nCellsSolve, ids(:)
-      logical, pointer :: explicit_decomp, do_restart
+      logical, pointer :: explicit_decomp, do_restart, colm_init_from_mpas
       real(kind=RKIND), pointer :: xland(:), xice(:), tsk(:), snow(:), snowh(:), snowc(:)
       real(kind=RKIND), pointer :: albedo(:), albbck(:), emiss(:), znt(:), z0(:)
       real(kind=RKIND), pointer :: dzs(:,:), tslb(:,:), smois(:,:), sh2o(:,:)
@@ -47,6 +47,7 @@ contains
       integer :: current_date(3), next_date(3), ierr, comm, i, k, n, nsoil
 
       call mpas_pool_get_config(configs,'config_colm_namelist',namelist_path)
+      call mpas_pool_get_config(configs,'config_colm_init_from_mpas',colm_init_from_mpas)
       call mpas_pool_get_config(configs,'config_calendar_type',calendar)
       call mpas_pool_get_config(configs,'config_sfclayer_scheme',surface_layer)
       call mpas_pool_get_config(configs,'config_number_of_blocks',nblocks)
@@ -89,6 +90,20 @@ contains
          call mpas_pool_get_array(diag_physics,'sfc_emiss',emiss)
          call mpas_pool_get_array(diag_physics,'znt',znt)
          call mpas_pool_get_array(diag_physics,'z0',z0)
+         call mpas_pool_get_array(sfc_input,'dzs',dzs)
+         call mpas_pool_get_array(sfc_input,'tslb',tslb)
+         call mpas_pool_get_array(sfc_input,'smois',smois)
+         call mpas_pool_get_array(sfc_input,'sh2o',sh2o)
+         nsoil = size(dzs,1)
+         allocate(dzs_r8(nsoil,n),tslb_r8(nsoil,n),smois_r8(nsoil,n),sh2o_r8(nsoil,n))
+         dzs_r8 = real(dzs(:,1:n),R8KIND)
+
+         if (colm_init_from_mpas) then
+            call physics_message('CoLM: synchronizing initial snowpack and 0-2 m soil state from MPAS init')
+            call colm_sync_mpas_init(ids(1:n), land, &
+               real(tsk(1:n),R8KIND), real(snow(1:n),R8KIND), real(snowh(1:n),R8KIND), &
+               dzs_r8, real(tslb(:,1:n),R8KIND), real(smois(:,1:n),R8KIND))
+         end if
 
          allocate(surface(20,n))
          call colm_initial_surface(ids(1:n),land,surface)
@@ -113,13 +128,6 @@ contains
             if (surface(13,i) >= 0._R8KIND) snowh(i) = surface(13,i)
             if (surface(16,i) >= 0._R8KIND) snowc(i) = surface(16,i)
          end do
-         call mpas_pool_get_array(sfc_input,'dzs',dzs)
-         call mpas_pool_get_array(sfc_input,'tslb',tslb)
-         call mpas_pool_get_array(sfc_input,'smois',smois)
-         call mpas_pool_get_array(sfc_input,'sh2o',sh2o)
-         nsoil = size(dzs,1)
-         allocate(dzs_r8(nsoil,n),tslb_r8(nsoil,n),smois_r8(nsoil,n),sh2o_r8(nsoil,n))
-         dzs_r8 = real(dzs(:,1:n),R8KIND)
          call colm_soil_profile(ids(1:n),land,dzs_r8,tslb_r8,smois_r8,sh2o_r8)
          do i = 1, n
             if (.not. land(i)) cycle
