@@ -371,6 +371,9 @@ CONTAINS
         cfh,        &! heat conductance for leaf [m/s]
         caw,        &! latent heat conductance for air [m/s]
         cgw,        &! latent heat conductance for ground [m/s]
+        cgw_soil,   &! latent heat conductance for soil fraction [m/s]
+        cgw_snow,   &! latent heat conductance for snow fraction [m/s]
+        rss_phs,    &! parallel snow/soil equivalent ground resistance for PHS [s/m]
         cfw,        &! latent heat conductance for leaf [m/s]
         wtshi,      &! sensible heat resistance for air, grd and leaf [-]
         wtsqi,      &! latent heat resistance for air, grd and leaf [-]
@@ -754,9 +757,17 @@ CONTAINS
                ! and leaf respiration. above stomatal resistances are for the canopy,
                ! the stomatal resistances and the "rb" in the following calculations are
                ! the average for single leaf. thus,
+               ! PHS uses cgw = 1/(rd + rss) internally; pass parallel snow/soil equivalent
+               ! resistance so 1/(rd + rss_phs) == fsno/rd + (1-fsno)/(rd + rss).
+               IF (DEF_RSS_SCHEME .eq. 4) THEN
+                  rss_phs = rss
+               ELSE
+                  rss_phs = ((1._r8 - fsno) * rd * rss) / max(rd + fsno * rss, 1.e-12_r8)
+               ENDIF
+
                CALL PlantHydraulicStress_twoleaf (       nl_soil    ,nvegwcs    ,&
                      z_soi      ,dz_soi     ,rootfr     ,psrf       ,qsatl      ,&
-                     qaf        ,tl         ,rb         ,rss        ,raw        ,&
+                     qaf        ,tl         ,rb         ,rss_phs    ,raw        ,&
                      rd         ,rstfacsun  ,rstfacsha  ,cintsun    ,cintsha    ,&
                      laisun     ,laisha     ,rhoair     ,fwet       ,sai        ,&
                      kmax_sun   ,kmax_sha   ,kmax_xyl   ,kmax_root  ,psi50_sun  ,&
@@ -816,12 +827,18 @@ CONTAINS
 
          caw = 1. / raw
          IF (qg < qaf) THEN
-            cgw = 1. / rd !dew case. no soil resistance
+            cgw_snow = 1. / rd !dew case. no soil resistance
+            cgw_soil = 1. / rd
+            cgw      = 1. / rd
          ELSE
             IF (DEF_RSS_SCHEME .eq. 4) THEN
-               cgw = rss / rd
+               cgw_snow = rss / rd
+               cgw_soil = rss / rd
+               cgw      = rss / rd
             ELSE
-               cgw = 1. / (rd + rss)
+               cgw_snow = 1. / rd
+               cgw_soil = 1. / (rd + rss)
+               cgw      = fsno * cgw_snow + (1._r8 - fsno) * cgw_soil
             ENDIF
          ENDIF
          cfw = (1.-delta*(1.-fwet))*(lai+sai)/rb + (1.-fwet)*delta* &
@@ -974,7 +991,7 @@ ENDIF
          IF (DEF_RSS_SCHEME .eq. 4) THEN
              gdh2o = rss/rd  * tprcor/thm                 !mol m-2 s-1
          ELSE
-             gdh2o = 1.0/(rd+rss)  * tprcor/thm           !mol m-2 s-1
+             gdh2o = (fsno/rd + (1._r8-fsno)/(rd+rss)) * tprcor/thm !mol m-2 s-1
          ENDIF
          pco2a = pco2m - 1.37*psrf/max(0.446,gah2o) * &
                 (assimsun + assimsha  - respcsun -respcsha - rsoil)
@@ -1149,8 +1166,8 @@ ENDIF
 ! 03/07/2020, yuan: calculate fevpg_soil/snow
       !NOTE: qaf = wtaq0*qm + wtgq0*qg + wtlq0*qsatl
       fevpg = rhoair*cgw*(qg-qaf)
-      fevpg_soil = rhoair*cgw*((1.-wtgq0)*q_soil - wtaq0*qm - wtlq0*qsatl)
-      fevpg_snow = rhoair*cgw*((1.-wtgq0)*q_snow - wtaq0*qm - wtlq0*qsatl)
+      fevpg_soil = rhoair*cgw_soil*((1.-wtgq0)*q_soil - wtaq0*qm - wtlq0*qsatl)
+      fevpg_snow = rhoair*cgw_snow*((1.-wtgq0)*q_snow - wtaq0*qm - wtlq0*qsatl)
 
 !-----------------------------------------------------------------------
 ! downward (upward) longwave radiation below (above) the canopy and prec. sensible heat

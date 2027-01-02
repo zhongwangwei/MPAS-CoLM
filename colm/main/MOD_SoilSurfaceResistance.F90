@@ -289,8 +289,7 @@ CONTAINS
 ! Sellers, 1992
 !-----------------------------------------------------------------------
       CASE (5)
-         wx  = (max(wliq_soisno(1),1.e-6)/denh2o+wice_soisno(1)/denice)/dz_soisno(1)
-         fac = min(1._r8, wx/porsl(1))
+         fac = min(1._r8, vol_liq/porsl(1))
          fac = max(fac , 0.001_r8)
         !rss = exp(8.206-4.255*fac)   !original Sellers (1992)
          rss = exp(8.206-6.0*fac)     !adjusted Sellers (1992) to decrease rss
@@ -299,8 +298,7 @@ CONTAINS
 ! Liu et al., 2026
 !-----------------------------------------------------------------------
       CASE (6)
-         wx  = (max(wliq_soisno(1),1.e-6)/denh2o+wice_soisno(1)/denice)/dz_soisno(1)
-         fac = min(1._r8, wx/porsl(1))
+         fac = min(1._r8, vol_liq/porsl(1))
          fac = max(fac , 0.001_r8)
          f_transition = 1._r8 / (1._r8 + exp(-50.0_r8 * (fac - 0.35)))
          f_sigmoid    = 1._r8 / (1._r8 + exp( 25.0_r8 * (fac - 0.70)))
@@ -312,15 +310,11 @@ CONTAINS
 
 !-----------------------------------------------------------------------
       ! account for snow fractional cover for rss
+      ! For DEF_RSS_SCHEME /= 4, return bare-soil resistance only; snow and
+      ! soil vapor pathways are combined in parallel with raw/rd in the flux
+      ! modules to avoid short-circuiting soil resistance under patchy snow.
       IF (DEF_RSS_SCHEME .ne. 4) THEN
-         ! with 1/rss = fsno/rss_snow + (1-fsno)/rss_soil,
-         ! assuming rss_snow = 1, so rss is calibrated as:
-         IF (1.-fsno+fsno*rss > 0.) THEN
-            rss = rss / (1.-fsno+fsno*rss)
-         ELSE
-            rss = 0.
-         ENDIF
-         rss = min(1.e6_r8,rss)
+         rss = min(1.e6_r8, max(0._r8, rss))
       ENDIF
 
       ! account for snow fractional cover for LP92 beta scheme

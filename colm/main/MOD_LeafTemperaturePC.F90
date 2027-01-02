@@ -427,6 +427,7 @@ CONTAINS
    integer it, nmozsgn
 
    real(r8) w, csoilcn, z0mg, z0hg, z0qg, elwmax, elwdif, etrdif, gsun_tr, gsha_tr, gtot_tr, sumrootflux
+   real(r8) cgw_soil, cgw_snow, rss_phs
    real(r8) cintsun(3, ps:pe), cintsha(3, ps:pe)
    real(r8),dimension(ps:pe)   :: delta, fac, etr0
    real(r8),dimension(ps:pe)   :: irab, dirab_dtl, fsenl_dtl, fevpl_dtl
@@ -1247,9 +1248,17 @@ CONTAINS
                   gs0sun(i) = min( 1.e6, 1./(rssun(i)*tl(i)/tprcor) )/ laisun(i) * 1.e6 * o3coefg_sun(i)
                   gs0sha(i) = min( 1.e6, 1./(rssha(i)*tl(i)/tprcor) )/ laisha(i) * 1.e6 * o3coefg_sha(i)
 
+                  ! PHS uses cgw = 1/(rd_tot + rss) internally; pass parallel snow/soil equivalent
+                  ! resistance referenced to rd(botlay) so ground-to-botlay conductance matches.
+                  IF (DEF_RSS_SCHEME .eq. 4) THEN
+                     rss_phs = rss
+                  ELSE
+                     rss_phs = ((1._r8 - fsno) * rd(botlay) * rss) / max(rd(botlay) + fsno * rss, 1.e-12_r8)
+                  ENDIF
+
                   CALL PlantHydraulicStress_twoleaf (nl_soil     ,nvegwcs      ,z_soi        ,&
                         dz_soi       ,rootfr(:,i)  ,psrf         ,qsatl(i)     ,qaf(clev)    ,&
-                        tl(i)        ,rbsun        ,rss          ,raw        ,sum(rd(1:clev)),&
+                        tl(i)        ,rbsun        ,rss_phs      ,raw        ,sum(rd(1:clev)),&
                         rstfacsun(i) ,rstfacsha(i) ,cintsun(:,i) ,cintsha(:,i) ,laisun(i)    ,&
                         laisha(i)    ,rhoair       ,fwet(i)      ,sai(i)       ,kmax_sun(i)  ,&
                         kmax_sha(i)  ,kmax_xyl(i)  ,kmax_root(i) ,psi50_sun(i) ,psi50_sha(i) ,&
@@ -1323,6 +1332,8 @@ CONTAINS
          caw(:) = 0.
          cgh(:) = 0.
          cgw(:) = 0.
+         cgw_soil = 0._r8
+         cgw_snow = 0._r8
 
          DO i = 1, nlay
             IF (fcover_lay(i)>0 .and. lsai_lay(i)>0) THEN
@@ -1337,12 +1348,18 @@ CONTAINS
                cgh(i) = 1. / rd(i)
                IF (i == botlay) THEN
                   IF (qg < qaf(botlay)) THEN
-                     cgw(i) = 1. / rd(i) !dew case. no soil resistance
+                     cgw_snow = 1. / rd(i) !dew case. no soil resistance
+                     cgw_soil = 1. / rd(i)
+                     cgw(i)   = 1. / rd(i)
                   ELSE
                      IF (DEF_RSS_SCHEME .eq. 4) THEN
-                        cgw(i) = rss/ rd(i)
+                        cgw_snow = rss / rd(i)
+                        cgw_soil = rss / rd(i)
+                        cgw(i)   = rss / rd(i)
                      ELSE
-                        cgw(i) = 1. / (rd(i) + rss)
+                        cgw_snow = 1. / rd(i)
+                        cgw_soil = 1. / (rd(i) + rss)
+                        cgw(i)   = fsno * cgw_snow + (1._r8 - fsno) * cgw_soil
                      ENDIF
                   ENDIF
                ELSE
@@ -1735,7 +1752,7 @@ ENDIF
          IF (DEF_RSS_SCHEME .eq. 4) THEN
             gdh2o = rss/rd(botlay) * tprcor/thm           !mol m-2 s-1
          ELSE
-            gdh2o = 1.0/(rd(botlay)+rss) * tprcor/thm     !mol m-2 s-1
+            gdh2o = (fsno/rd(botlay) + (1._r8-fsno)/(rd(botlay)+rss)) * tprcor/thm !mol m-2 s-1
          ENDIF
          pco2a = pco2m - 1.37*psrf/max(0.446,gah2o) * &
                  sum(fcover*(assimsun + assimsha - respcsun - respcsha - rsoil))
@@ -2086,8 +2103,8 @@ ENDIF
       fseng_snow = cpair*rhoair*cgh(botlay)*((1.-wgh(botlay))*t_snow-wah(botlay)*ttaf-wlhl(botlay))
 
       fevpg = rhoair*cgw(botlay)*(qg-qaf(botlay))
-      fevpg_soil = rhoair*cgw(botlay)*((1.-wgq(botlay))*q_soil-waq(botlay)*tqaf-wlql(botlay))
-      fevpg_snow = rhoair*cgw(botlay)*((1.-wgq(botlay))*q_snow-waq(botlay)*tqaf-wlql(botlay))
+      fevpg_soil = rhoair*cgw_soil*((1.-wgq(botlay))*q_soil-waq(botlay)*tqaf-wlql(botlay))
+      fevpg_snow = rhoair*cgw_snow*((1.-wgq(botlay))*q_snow-waq(botlay)*tqaf-wlql(botlay))
 
 !-----------------------------------------------------------------------
 ! Derivative of soil energy flux with respect to soil temperature (cgrnd)

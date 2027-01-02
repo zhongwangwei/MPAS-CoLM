@@ -131,6 +131,8 @@ CONTAINS
          raw,        &! moisture resistance [s/m]
          raih,       &! temporary variable [kg/m2/s]
          raiw,       &! temporary variable [kg/m2/s]
+         raiw_soil,  &! soil fraction vapor conductance [kg/m2/s]
+         raiw_snow,  &! snow fraction vapor conductance [kg/m2/s]
          fh2m,       &! relation for temperature at 2m
          fq2m,       &! relation for specific humidity at 2m
          fm10m,      &! integral of profile FUNCTION for momentum at 10m
@@ -232,13 +234,20 @@ CONTAINS
       raih = rhoair*cpair/rah
 
   ! 08/23/2019, yuan: add soil surface resistance (rss)
+  ! phys5: combine snow and soil pathways in parallel with raw
       IF (dqh > 0.) THEN
-         raiw = rhoair/raw !dew case. assume no soil resistance
+         raiw_snow = rhoair/raw !dew case. assume no soil resistance
+         raiw_soil = rhoair/raw
+         raiw      = rhoair/raw
       ELSE
          IF (DEF_RSS_SCHEME .eq. 4) THEN
-            raiw = rss*rhoair/raw
+            raiw_snow = rss*rhoair/raw
+            raiw_soil = rss*rhoair/raw
+            raiw      = rss*rhoair/raw
          ELSE
-            raiw = rhoair/(raw+rss)
+            raiw_snow = rhoair/raw
+            raiw_soil = rhoair/(raw+rss)
+            raiw      = fsno*raiw_snow + (1._r8-fsno)*raiw_soil
          ENDIF
       ENDIF
 
@@ -258,8 +267,8 @@ CONTAINS
 
       fseng_soil = -raih * (thm - t_soil)
       fseng_snow = -raih * (thm - t_snow)
-      fevpg_soil = -raiw * ( qm - q_soil)
-      fevpg_snow = -raiw * ( qm - q_snow)
+      fevpg_soil = -raiw_soil * ( qm - q_soil)
+      fevpg_snow = -raiw_snow * ( qm - q_snow)
 
   ! 2 m height air temperature
       tref = thm + vonkar/fh*dth * (fh2m/vonkar - fh/vonkar)
